@@ -360,6 +360,10 @@ export class OkyStack extends Stack {
 
     const apiTask = new ecs.FargateTaskDefinition(this, 'ApiTaskDefinition', {
       family: PROJECT_NAME.toLowerCase() + '-ecs-api-task',
+      runtimePlatform: {
+        operatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
+        cpuArchitecture: ecs.CpuArchitecture.X86_64
+      },
       cpu: apiServiceCpu.valueAsNumber,
       memoryLimitMiB: apiServiceMemory.valueAsNumber,
       executionRole: apiExecutionRole
@@ -390,6 +394,10 @@ export class OkyStack extends Stack {
 
     const cmsTask = new ecs.FargateTaskDefinition(this, 'CmsTaskDefinition', {
       family: PROJECT_NAME.toLowerCase() + '-ecs-cms-task',
+      runtimePlatform: {
+        operatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
+        cpuArchitecture: ecs.CpuArchitecture.X86_64
+      },
       cpu: cmsServiceCpu.valueAsNumber,
       memoryLimitMiB: cmsServiceMemory.valueAsNumber,
       executionRole: cmsExecutionRole

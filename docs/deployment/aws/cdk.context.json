@@ -4,5 +4,11 @@
     "eu-west-2b",
     "eu-west-2c",
     "eu-west-2d"
+  ],
+  "availability-zones:account=094591068557:region=eu-west-2": [
+    "eu-west-2a",
+    "eu-west-2b",
+    "eu-west-2c",
+    "eu-west-2d"
   ]
 }

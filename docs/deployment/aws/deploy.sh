@@ -28,6 +28,9 @@ DEPLOYMENT_ENVIRONMENT="production"
 # Value of NODE_ENV in the API and CMS ECS tasks
 NODE_ENV="production"
 
+# Deployment region
+REGION="eu-west-2"
+
 LOAD_BALANCER_CERTIFICATE_ARN="arn:aws:acm:region:account-id:certificate/certificate-id"
 
 # Allow any parameter to be overridden by named command line parameter
@@ -109,6 +112,10 @@ while [ $# -gt 0 ]; do
     LOAD_BALANCER_CERTIFICATE_ARN="${2:?--load-balancer-certificate-arn requires a value}"
     shift 2
     ;;
+  --region)
+    REGION="${2:?--region requires a value}"
+    shift 2
+    ;;
   *)
     echo "Unknown argument: $1" >&2
     exit 1
@@ -164,9 +171,8 @@ CDK_DEFAULT_ACCOUNT=$(aws sts get-caller-identity --query Account --output text 
   echo "Unable to resolve AWS account; check the profile and run 'aws sso login' if needed" >&2
   exit 1
 }
-CDK_DEFAULT_REGION=$(aws configure get region "${PROFILE_ARGS[@]}")
 export CDK_DEFAULT_ACCOUNT
-export CDK_DEFAULT_REGION="${CDK_DEFAULT_REGION:-eu-west-2}"
+export CDK_DEFAULT_REGION="${REGION}"
 
 echo "Target account: $CDK_DEFAULT_ACCOUNT, region: $CDK_DEFAULT_REGION"
 echo "Deploying OkyStack with the following parameters:"
