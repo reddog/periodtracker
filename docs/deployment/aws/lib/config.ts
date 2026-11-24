@@ -1,0 +1,28 @@
+export type DeploymentMode = 'development' | 'production';
+
+export interface DeploymentConfig {
+  readonly environmentName: string;
+  readonly deploymentMode: DeploymentMode;
+  readonly accountId: string;
+  readonly region: string;
+  readonly availabilityZoneCount: 1 | 2;
+  readonly vpcCidr: string;
+  readonly apiDomainName: string;
+  readonly cmsDomainName: string;
+  readonly certificateArns?: {
+    readonly regional?: string;
+  };
+}
+
+export const DEVELOPMENT_VPC_CIDR = '10.10.0.0/16';
+export const DEFAULT_REGION = 'eu-west-2';
+export const DEFAULT_API_DOMAIN = 'api.okyapp.info';
+export const DEFAULT_CMS_DOMAIN = 'cms.okyapp.info';
+
+export const TASK_SECRET_NAMES = {
+  databaseCredentials: '/oky/database/credentials',
+  apiApplicationSecret: '/oky/api/application-secret',
+  cmsPassportSecret: '/oky/cms/passport-secret',
+  cmsGoogleApplicationCredentials: '/oky/cms/google-application-credentials',
+  cmsFirebaseServiceAccount: '/oky/cms/firebase-service-account-base64',
+} as const;

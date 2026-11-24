@@ -5,7 +5,10 @@
   "scripts": {
     "build": "tsc --noEmit",
     "test": "jest",
-    "cdk": "cdk"
+    "cdk": "cdk",
+    "deploy": "./deploy.sh",
+    "secrets": "./scripts/create-task-secrets.sh",
+    "push-images": "./scripts/push-images.sh"
   },
   "devDependencies": {
     "@types/jest": "^29.5.14",

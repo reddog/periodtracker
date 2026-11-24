@@ -1,64 +1,117 @@
 # Oky AWS CDK
 
-This standalone AWS CDK v2 app provisions the initial AWS foundation for an Oky deployment.
+This CDK application deploys one complete Oky environment into one AWS account.
+Production, development, and individual deployment accounts must not share resources.
 
-It creates:
+## Stack set
 
-- Two-AZ VPC with:
-  - Two public and two isolated private subnets
-  - Private endpoints for CloudWatch Logs, ECR, SSM Parameter Store, and S3, API and CMS ECR repositories
-  - An Aurora PostgreSQL Serverless v2 cluster
-  - An ECS cluster and task definitions
-  - Associated CloudWatch log groups (so that the retention period can be set and the log groups are torn down on stack deletion)
-  - A KMS key reserved for the ALB phase.
+Deploy in this order:
 
-These stacks are about setting up the infrastructure. They do not deploy container images or provision the database.
+1. `OkyNetwork`
+2. `OkyEcr`
+3. `OkyDatabase`
+4. `OkyRegionalCertificate` or `OkyCloudFrontCertificate`, when HTTPS is enabled
+5. Task Secrets bootstrap
+6. Container image push
+7. `OkyApplication`
+8. `OkyCloudFront`, when CloudFront is enabled
 
-The task definitions references `latest` in the new ECR repositories, but the CDK app does not build or push images and does not create ECS services. No containers are started until a later deployment step creates services after images have been pushed.
+The stacks communicate through SSM parameters under `/oky/*`; they do not share CloudFormation outputs.
 
-## Database password prerequisite
+## Defaults
 
-CloudFormation cannot create Systems Manager `SecureString` parameters. Before deploying, create these SSM Parameter Store `SecureString` parameters in the target account and region:
+- Regional deployment: `eu-west-2`
+- Development VPC: `10.10.0.0/16`
+- Production VPC: `10.20.0.0/16`
+- Development AZ count: 1
+- Production AZ count: 2
+- API domain: `api.okyapp.info`
+- CMS domain: `cms.okyapp.info`
+- Database: Aurora PostgreSQL Serverless v2 with auto-pause
 
-- `/oky/database/master-password`
-- `/oky/api/application-secret`
-- `/oky/cms/passport-secret`
-- `/oky/cms/google-application-credentials`
+## Account and role deployment
 
-The stack uses the database password for the Aurora master password and injects it into both task definitions as `DATABASE_PASSWORD`. The other values are injected into their respective task definitions as secrets. Keep each parameter version at `1` for this initial stack; changing the database password requires coordinating a database password rotation.
-
-Application secrets are not included as plaintext environment values.
-
-## Commands
+The profile may identify a management account. `--deploy-account-id` identifies the complete deployment account.
 
 ```bash
-npm install
+./deploy.sh \
+  --profile management-profile \
+  --deploy-account-id 123456789012 \
+  --deploy-role-arn arn:aws:iam::123456789012:role/OrganizationAccountAccessRole \
+  --deployment-environment production \
+  --deployment-mode production \
+  --region eu-west-2
+```
+
+The script verifies the assumed account identity before running CDK.
+
+## Stack commands
+
+```bash
+./deploy.sh --profile management-profile --deploy-account-id 123456789012 --component network
+./deploy.sh --profile management-profile --deploy-account-id 123456789012 --component ecr
+./deploy.sh --profile management-profile --deploy-account-id 123456789012 --component database
+./scripts/create-task-secrets.sh --profile management-profile --deploy-account-id 123456789012
+./scripts/push-images.sh --profile management-profile --deploy-account-id 123456789012 \
+  --api-context /path/to/api --cms-context /path/to/cms
+./deploy.sh --profile management-profile --deploy-account-id 123456789012 --component application
+```
+
+Use `--component all` to deploy the complete regional stack set.
+
+## HTTPS certificates
+
+The regional certificate request creates `AWS::CertificateManager::Certificate` for DNS validation.
+The external domain DNS provider must create the returned ACM validation CNAME records.
+The certificate stack does not own or update third-party DNS.
+
+```bash
+./deploy.sh \
+  --profile management-profile \
+  --deploy-account-id 123456789012 \
+  --component certificate \
+  --regional-certificate-request
+```
+
+To enable the ALB HTTPS listener, obtain the issued ARN and pass it:
+
+```bash
+./deploy.sh \
+  --profile management-profile \
+  --deploy-account-id 123456789012 \
+  --component application \
+  --regional-certificate-arn arn:aws:acm:eu-west-2:123456789012:certificate/example
+```
+
+## CloudFront
+
+CloudFront certificates must be in `us-east-1`. Request it separately before the distribution:
+
+```bash
+./deploy.sh \
+  --profile management-profile \
+  --deploy-account-id 123456789012 \
+  --component certificate \
+  --cloudfront-certificate-request
+```
+
+Deploy CloudFront with the issued certificate and the account's CloudFront managed prefix list:
+
+```bash
+./deploy.sh \
+  --profile management-profile \
+  --deploy-account-id 123456789012 \
+  --component cloudfront \
+  --cloudfront \
+  --cloudfront-certificate-arn arn:aws:acm:us-east-1:123456789012:certificate/example \
+  --cloudfront-prefix-list-id pl-xxxxxxxx
+```
+
+## Validation
+
+```bash
+npm ci
 npm run build
 npm test
 npx cdk synth
-npx cdk deploy --parameters OkyAwsStack:DomainName=okyapp.info
 ```
-
-Configure AWS credentials before synthesizing or deploying. The default region is `eu-west-2`; set `CDK_DEFAULT_REGION` to override it. Bootstrap the account and region once with `npx cdk bootstrap` before the first deployment.
-
-## Runbook Steps for a New Deployment
-
-1. Create the AWS Account
-
-2. Set environment variables for AWS credentials and region, e.g.:
-   ```bash
-   export AWS_PROFILE=<profile-name>
-   export CDK_DEFAULT_REGION=eu-west-2
-   ```
-
-3. Configure AWS credentials for the account, e.g. `aws configure sso` and `aws sso login --profile $AWS_PROFILE` (assuming using AWS SSO with Identity Center).
-
-4. Install NodeJs requirements with `npm install`.
-
-5. Bootstrap the account and region with `npx cdk bootstrap --profile $AWS_PROFILE`.
-
-6. Deploy the CDK stack with the helper script that sets default values, all of which can be overridden, `./deploy.sh --profile $AWS_PROFILE`.
-
-7. Verify the stack deployment and check the CloudFormation outputs for any necessary information for subsequent steps.
-
-8. Proceed with deploying container images and creating ECS services as per the subsequent deployment steps.
