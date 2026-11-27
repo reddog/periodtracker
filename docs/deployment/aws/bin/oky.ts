@@ -4,6 +4,7 @@ import * as ssm from 'aws-cdk-lib/aws-ssm';
 import {
   DEFAULT_API_DOMAIN,
   DEFAULT_CMS_DOMAIN,
+  DEFAULT_IMAGE_TAG,
   DEFAULT_REGION,
   DeploymentMode,
 } from '../lib/config';
@@ -20,12 +21,14 @@ const account = requiredEnvironment('CDK_DEFAULT_ACCOUNT');
 const region = process.env.CDK_DEFAULT_REGION || DEFAULT_REGION;
 const environmentName = process.env.DEPLOYMENT_ENVIRONMENT || 'development';
 const deploymentMode = environmentMode(process.env.DEPLOYMENT_MODE);
-const availabilityZoneCount = deploymentMode === 'production' ? 2 : 1;
+const availabilityZoneCount = 2;
 const vpcCidr = process.env.VPC_CIDR || (deploymentMode === 'production'
   ? '10.20.0.0/16'
   : '10.10.0.0/16');
 const apiDomainName = process.env.API_SERVICE_DOMAIN || DEFAULT_API_DOMAIN;
 const cmsDomainName = process.env.CMS_SERVICE_DOMAIN || DEFAULT_CMS_DOMAIN;
+const apiImageTag = process.env.API_IMAGE_TAG || DEFAULT_IMAGE_TAG;
+const cmsImageTag = process.env.CMS_IMAGE_TAG || DEFAULT_IMAGE_TAG;
 const regionalCertificateArn = process.env.REGIONAL_CERTIFICATE_ARN || undefined;
 const cloudFrontCertificateArn = process.env.CLOUDFRONT_CERTIFICATE_ARN || undefined;
 const cloudFrontEnabled = process.env.CLOUDFRONT_ENABLED === 'true';
@@ -94,6 +97,8 @@ if (component === 'all' || component === 'application') {
     deploymentMode,
     apiDomainName,
     cmsDomainName,
+    apiImageTag,
+    cmsImageTag,
     vpcCidr,
     regionalCertificateArn,
     cloudFrontEnabled,

@@ -28,7 +28,7 @@ export class NetworkStack extends Stack {
     const vpc = new ec2.Vpc(this, 'Vpc', {
       vpcName: `Oky-${props.environmentName}`,
       ipAddresses: ec2.IpAddresses.cidr(props.vpcCidr),
-      maxAzs: props.availabilityZoneCount,
+      maxAzs: 2,
       natGateways: 0,
       subnetConfiguration: [
         { name: 'Public', subnetType: ec2.SubnetType.PUBLIC, cidrMask: 24 },
@@ -61,7 +61,9 @@ export class NetworkStack extends Stack {
         `${service.shortName.replace(/[^a-zA-Z0-9]/g, '')}Endpoint`,
         {
           service,
-          subnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
+          subnets: props.deploymentMode === 'development'
+            ? { subnets: [vpc.isolatedSubnets[0]] }
+            : { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
           securityGroups: [endpointSecurityGroup],
         },
       );
@@ -83,9 +85,25 @@ export class NetworkStack extends Stack {
       parameterName: '/oky/network/private-subnet-ids',
       stringValue: cdkCommaJoin(vpc.isolatedSubnets.map((subnet) => subnet.subnetId)),
     });
+    new ssm.StringParameter(this, 'PrivateSubnet0IdParameter', {
+      parameterName: '/oky/network/private-subnet-0-id',
+      stringValue: vpc.isolatedSubnets[0].subnetId,
+    });
+    new ssm.StringParameter(this, 'PrivateSubnet1IdParameter', {
+      parameterName: '/oky/network/private-subnet-1-id',
+      stringValue: vpc.isolatedSubnets[1].subnetId,
+    });
     new ssm.StringParameter(this, 'AvailabilityZonesParameter', {
       parameterName: '/oky/network/availability-zones',
       stringValue: cdkCommaJoin(vpc.availabilityZones),
+    });
+    new ssm.StringParameter(this, 'AvailabilityZone0Parameter', {
+      parameterName: '/oky/network/availability-zone-0',
+      stringValue: vpc.availabilityZones[0],
+    });
+    new ssm.StringParameter(this, 'AvailabilityZone1Parameter', {
+      parameterName: '/oky/network/availability-zone-1',
+      stringValue: vpc.availabilityZones[1],
     });
     new ssm.StringParameter(this, 'EndpointSecurityGroupIdParameter', {
       parameterName: '/oky/network/endpoint-security-group-id',

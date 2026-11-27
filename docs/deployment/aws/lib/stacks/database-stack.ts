@@ -1,4 +1,11 @@
-import { Duration, RemovalPolicy, Stack, StackProps } from 'aws-cdk-lib';
+import {
+  Annotations,
+  Duration,
+  Fn,
+  RemovalPolicy,
+  Stack,
+  StackProps,
+} from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as kms from 'aws-cdk-lib/aws-kms';
 import * as rds from 'aws-cdk-lib/aws-rds';
@@ -22,10 +29,28 @@ export class DatabaseStack extends Stack {
     super(scope, id, props);
 
     const vpcId = ssm.StringParameter.valueForStringParameter(this, '/oky/network/vpc-id');
-    const privateSubnetIds = ssm.StringParameter.valueForStringParameter(this, '/oky/network/private-subnet-ids')
-      .split(',');
-    const availabilityZones = ssm.StringParameter.valueForStringParameter(this, '/oky/network/availability-zones')
-      .split(',');
+    const privateSubnet0Id = ssm.StringParameter.valueForStringParameter(
+      this,
+      '/oky/network/private-subnet-0-id',
+    );
+    const privateSubnet1Id = ssm.StringParameter.valueForStringParameter(
+      this,
+      '/oky/network/private-subnet-1-id',
+    );
+    const privateSubnetIds = [privateSubnet0Id, privateSubnet1Id];
+    const availabilityZone0 = ssm.StringParameter.valueForStringParameter(
+      this,
+      '/oky/network/availability-zone-0',
+    );
+    const availabilityZones = [
+      availabilityZone0,
+      props.deploymentMode === 'production'
+        ? ssm.StringParameter.valueForStringParameter(
+          this,
+          '/oky/network/availability-zone-1',
+        )
+        : Fn.select(1, Fn.getAzs(this.region)),
+    ];
 
     const vpc = ec2.Vpc.fromVpcAttributes(this, 'Vpc', {
       vpcId,
@@ -33,6 +58,11 @@ export class DatabaseStack extends Stack {
       availabilityZones,
       isolatedSubnetIds: privateSubnetIds,
     });
+    for (const subnet of vpc.isolatedSubnets) {
+      Annotations.of(subnet).acknowledgeWarning(
+        '@aws-cdk/aws-ec2:noSubnetRouteTableId',
+      );
+    }
 
     const databaseStorageKey = new kms.Key(this, 'DatabaseStorageKey', {
       alias: `alias/oky-${props.environmentName}-database`,
@@ -49,7 +79,7 @@ export class DatabaseStack extends Stack {
       allowAllOutbound: false,
     });
 
-    const readers = props.availabilityZoneCount > 1
+    const readers = props.deploymentMode === 'production'
       ? [rds.ClusterInstance.serverlessV2('reader', {
         availabilityZone: availabilityZones[1],
         enablePerformanceInsights: true,

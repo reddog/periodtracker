@@ -12,6 +12,8 @@ DEPLOYMENT_MODE="development"
 VPC_CIDR=""
 API_SERVICE_DOMAIN="api.okyapp.info"
 CMS_SERVICE_DOMAIN="cms.okyapp.info"
+API_IMAGE_TAG="latest"
+CMS_IMAGE_TAG="latest"
 COMPONENT="all"
 REGIONAL_CERTIFICATE_REQUEST="false"
 REGIONAL_CERTIFICATE_ARN=""
@@ -32,6 +34,8 @@ while [ $# -gt 0 ]; do
     --vpc-cidr) VPC_CIDR="${2:?--vpc-cidr requires a value}"; shift 2 ;;
     --api-service-domain) API_SERVICE_DOMAIN="${2:?--api-service-domain requires a value}"; shift 2 ;;
     --cms-service-domain) CMS_SERVICE_DOMAIN="${2:?--cms-service-domain requires a value}"; shift 2 ;;
+    --api-image-tag) API_IMAGE_TAG="${2:?--api-image-tag requires a value}"; shift 2 ;;
+    --cms-image-tag) CMS_IMAGE_TAG="${2:?--cms-image-tag requires a value}"; shift 2 ;;
     --component) COMPONENT="${2:?--component requires a value}"; shift 2 ;;
     --regional-certificate-request) REGIONAL_CERTIFICATE_REQUEST="true"; shift ;;
     --regional-certificate-arn) REGIONAL_CERTIFICATE_ARN="${2:?--regional-certificate-arn requires a value}"; shift 2 ;;
@@ -65,6 +69,8 @@ if [ -z "$DEPLOY_ACCOUNT_ID" ]; then
   DEPLOY_ACCOUNT_ID="$MANAGEMENT_ACCOUNT_ID"
 fi
 
+echo "Deploying to account $DEPLOY_ACCOUNT_ID with management account $MANAGEMENT_ACCOUNT_ID"
+
 if [ "$MANAGEMENT_ACCOUNT_ID" != "$DEPLOY_ACCOUNT_ID" ]; then
   if [ -z "$DEPLOY_ROLE_ARN" ]; then
     DEPLOY_ROLE_ARN="arn:aws:iam::${DEPLOY_ACCOUNT_ID}:role/${DEPLOY_ROLE_NAME}"
@@ -80,9 +86,16 @@ $(aws sts assume-role \
 EOF
   export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
   unset AWS_PROFILE
+
+  # Trap script exit and unset assumed role credentials
+  trap 'unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN' EXIT
+
+  # We don't need the user-provided profile anymore after assuming the role
+  # Note, the profile setting will remain set if we are not using a role assumption
+  PROFILE_ARGS=()
 fi
 
-TARGET_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+TARGET_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text "${PROFILE_ARGS[@]}")
 if [ "$TARGET_ACCOUNT_ID" != "$DEPLOY_ACCOUNT_ID" ]; then
   echo "Refusing deployment: expected account $DEPLOY_ACCOUNT_ID, got $TARGET_ACCOUNT_ID" >&2
   exit 1
@@ -95,6 +108,8 @@ export DEPLOYMENT_MODE
 export VPC_CIDR
 export API_SERVICE_DOMAIN
 export CMS_SERVICE_DOMAIN
+export API_IMAGE_TAG
+export CMS_IMAGE_TAG
 export REGIONAL_CERTIFICATE_REQUEST
 export REGIONAL_CERTIFICATE_ARN
 export CLOUDFRONT_CERTIFICATE_REQUEST
@@ -102,7 +117,13 @@ export CLOUDFRONT_CERTIFICATE_ARN
 export CLOUDFRONT_ENABLED
 export CLOUDFRONT_PREFIX_LIST_ID
 
-cdk_args=(--tags "Project=Oky" --tags "Environment=$DEPLOYMENT_ENVIRONMENT" --require-approval any-change)
+cdk_args=(--tags "Project=Oky" --tags "Environment=$DEPLOYMENT_ENVIRONMENT" --require-approval any-change "${PROFILE_ARGS[@]}")
+application_cdk_args=(
+  "${cdk_args[@]}"
+  --parameters
+  "OkyApplication:ApiImageTag=$API_IMAGE_TAG"
+  "OkyApplication:CmsImageTag=$CMS_IMAGE_TAG"
+)
 
 case "$COMPONENT" in
   network) export CDK_COMPONENT=network; npx cdk deploy OkyNetwork "${cdk_args[@]}" ;;
@@ -118,7 +139,7 @@ case "$COMPONENT" in
       npx cdk deploy OkyCloudFrontCertificate "${cdk_args[@]}"
     fi
     ;;
-  application) export CDK_COMPONENT=application; npx cdk deploy OkyApplication "${cdk_args[@]}" ;;
+  application) export CDK_COMPONENT=application; npx cdk deploy OkyApplication "${application_cdk_args[@]}" ;;
   cloudfront) export CDK_COMPONENT=cloudfront; npx cdk deploy OkyCloudFront "${cdk_args[@]}" ;;
   all)
     export CDK_COMPONENT=network
@@ -136,7 +157,7 @@ case "$COMPONENT" in
       npx cdk deploy OkyCloudFrontCertificate "${cdk_args[@]}"
     fi
     export CDK_COMPONENT=application
-    npx cdk deploy OkyApplication "${cdk_args[@]}"
+    npx cdk deploy OkyApplication "${application_cdk_args[@]}"
     if [ "$CLOUDFRONT_ENABLED" = "true" ]; then
       export CDK_COMPONENT=cloudfront
       npx cdk deploy OkyCloudFront "${cdk_args[@]}"

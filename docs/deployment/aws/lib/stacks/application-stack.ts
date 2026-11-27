@@ -1,7 +1,9 @@
 import {
+  Annotations,
   CfnOutput,
   CfnParameter,
   Duration,
+  Fn,
   RemovalPolicy,
   Stack,
   StackProps,
@@ -16,13 +18,15 @@ import * as acm from 'aws-cdk-lib/aws-certificatemanager';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
 import { Construct } from 'constructs';
-import { DeploymentMode, TASK_SECRET_NAMES } from '../config';
+import { DEFAULT_IMAGE_TAG, DeploymentMode, TASK_SECRET_NAMES } from '../config';
 
 export interface ApplicationStackProps extends StackProps {
   readonly deploymentMode: DeploymentMode;
   readonly environmentName: string;
   readonly apiDomainName: string;
   readonly cmsDomainName: string;
+  readonly apiImageTag?: string;
+  readonly cmsImageTag?: string;
   readonly vpcCidr: string;
   readonly regionalCertificateArn?: string;
   readonly cloudFrontEnabled?: boolean;
@@ -36,26 +40,29 @@ export class ApplicationStack extends Stack {
     super(scope, id, props);
 
     const vpcId = ssm.StringParameter.valueForStringParameter(this, '/oky/network/vpc-id');
-    const publicSubnetIds = ssm.StringParameter.valueForStringParameter(
+    const publicSubnetIds = Fn.split(',', ssm.StringParameter.valueForStringParameter(
       this,
       '/oky/network/public-subnet-ids',
-    ).split(',');
-    const privateSubnetIds = ssm.StringParameter.valueForStringParameter(
-      this,
-      '/oky/network/private-subnet-ids',
-    ).split(',');
-    const availabilityZones = ssm.StringParameter.valueForStringParameter(
-      this,
-      '/oky/network/availability-zones',
-    ).split(',');
+    ));
+    const availabilityZones = [
+      Fn.select(0, Fn.getAzs(this.region)),
+      Fn.select(1, Fn.getAzs(this.region)),
+    ];
 
     const vpc = ec2.Vpc.fromVpcAttributes(this, 'Vpc', {
       vpcId,
       vpcCidrBlock: props.vpcCidr,
       availabilityZones,
-      publicSubnetIds,
-      isolatedSubnetIds: privateSubnetIds,
+      publicSubnetIds: [
+        Fn.select(0, publicSubnetIds),
+        Fn.select(1, publicSubnetIds),
+      ],
     });
+    for (const subnet of vpc.publicSubnets) {
+      Annotations.of(subnet).acknowledgeWarning(
+        '@aws-cdk/aws-ec2:noSubnetRouteTableId',
+      );
+    }
 
     const apiTaskSecurityGroup = new ec2.SecurityGroup(this, 'ApiTaskSecurityGroup', {
       vpc,
@@ -166,6 +173,16 @@ export class ApplicationStack extends Stack {
       type: 'String',
       default: props.deploymentMode === 'production' ? 'production' : 'development',
     });
+    const apiImageTag = new CfnParameter(this, 'ApiImageTag', {
+      type: 'String',
+      default: props.apiImageTag || DEFAULT_IMAGE_TAG,
+      description: 'Tag of the API image in the deployment ECR repository.',
+    });
+    const cmsImageTag = new CfnParameter(this, 'CmsImageTag', {
+      type: 'String',
+      default: props.cmsImageTag || DEFAULT_IMAGE_TAG,
+      description: 'Tag of the CMS image in the deployment ECR repository.',
+    });
 
     const logRetention = props.deploymentMode === 'production'
       ? logs.RetentionDays.ONE_YEAR
@@ -239,6 +256,9 @@ export class ApplicationStack extends Stack {
       clusterName: 'oky-ecs-cluster',
       enableFargateCapacityProviders: true,
     });
+    const apiAndCmsSubnets = props.deploymentMode === 'production'
+      ? { subnetType: ec2.SubnetType.PUBLIC }
+      : { subnets: [vpc.publicSubnets[0]] };
 
     const apiTask = new ecs.FargateTaskDefinition(this, 'ApiTaskDefinition', {
       family: 'oky-ecs-api-task',
@@ -251,7 +271,7 @@ export class ApplicationStack extends Stack {
       executionRole: apiExecutionRole,
     });
     const apiContainer = apiTask.addContainer('ApiContainer', {
-      image: ecs.ContainerImage.fromEcrRepository(apiRepository, 'latest'),
+      image: ecs.ContainerImage.fromEcrRepository(apiRepository, apiImageTag.valueAsString),
       logging: ecs.LogDrivers.awsLogs({ logGroup: apiLogGroup, streamPrefix: 'api' }),
       environment: {
         NODE_ENV: nodeEnv.valueAsString,
@@ -285,7 +305,7 @@ export class ApplicationStack extends Stack {
       executionRole: cmsExecutionRole,
     });
     const cmsContainer = cmsTask.addContainer('CmsContainer', {
-      image: ecs.ContainerImage.fromEcrRepository(cmsRepository, 'latest'),
+      image: ecs.ContainerImage.fromEcrRepository(cmsRepository, cmsImageTag.valueAsString),
       logging: ecs.LogDrivers.awsLogs({ logGroup: cmsLogGroup, streamPrefix: 'cms' }),
       environment: {
         NODE_ENV: nodeEnv.valueAsString,
@@ -313,7 +333,7 @@ export class ApplicationStack extends Stack {
       desiredCount: apiDesiredCount.valueAsNumber,
       assignPublicIp: true,
       securityGroups: [apiTaskSecurityGroup],
-      vpcSubnets: { subnetType: ec2.SubnetType.PUBLIC },
+      vpcSubnets: apiAndCmsSubnets,
       healthCheckGracePeriod: Duration.seconds(60),
       circuitBreaker: { rollback: true },
       minHealthyPercent: 100,
@@ -325,7 +345,7 @@ export class ApplicationStack extends Stack {
       desiredCount: cmsDesiredCount.valueAsNumber,
       assignPublicIp: true,
       securityGroups: [cmsTaskSecurityGroup],
-      vpcSubnets: { subnetType: ec2.SubnetType.PUBLIC },
+      vpcSubnets: apiAndCmsSubnets,
       healthCheckGracePeriod: Duration.seconds(60),
       circuitBreaker: { rollback: true },
       minHealthyPercent: 100,
@@ -366,6 +386,7 @@ export class ApplicationStack extends Stack {
       vpc,
       internetFacing: true,
       securityGroup: this.loadBalancerSecurityGroup,
+      vpcSubnets: { subnets: vpc.publicSubnets },
     });
 
     if (props.regionalCertificateArn) {

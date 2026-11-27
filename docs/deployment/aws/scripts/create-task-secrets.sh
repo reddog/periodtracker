@@ -2,6 +2,9 @@
 
 set -euo pipefail
 
+# Prevent MSYS2 (git bash on Windows) from converting arguments that start with a forward slash
+export MSYS2_ARG_CONV_EXCL="*"
+
 PROFILE=""
 DEPLOY_ACCOUNT_ID=""
 DEPLOY_ROLE_ARN=""
@@ -45,9 +48,16 @@ $(aws sts assume-role \
 EOF
   export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
   unset AWS_PROFILE
+
+  # Trap script exit and unset assumed role credentials
+  trap 'unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN' EXIT
+
+  # We don't need the user-provided profile anymore after assuming the role
+  # Note, the profile setting will remain set if we are not using a role assumption
+  PROFILE_ARGS=()
 fi
 
-TARGET_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+TARGET_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text "${PROFILE_ARGS[@]}")
 if [ "$TARGET_ACCOUNT_ID" != "$DEPLOY_ACCOUNT_ID" ]; then
   echo "Refusing secret bootstrap: expected account $DEPLOY_ACCOUNT_ID, got $TARGET_ACCOUNT_ID" >&2
   exit 1
@@ -61,14 +71,16 @@ SECRET_NAMES=(
 )
 
 for secret_name in "${SECRET_NAMES[@]}"; do
-  if aws secretsmanager describe-secret --secret-id "$secret_name" --region "$REGION" >/dev/null 2>&1; then
+  echo "Checking for pre-existing secret: $secret_name"
+  if aws secretsmanager describe-secret --secret-id "$secret_name" --region "$REGION" "${PROFILE_ARGS[@]}" >/dev/null; then
     echo "Secret already exists: $secret_name"
     SECRET_EXISTS="true"
   else
+    echo "Secret does not exist, creating secret with no initial value: $secret_name"
     aws secretsmanager create-secret \
       --name "$secret_name" \
       --description "Oky task secret bootstrapped by create-task-secrets.sh" \
-      --region "$REGION" >/dev/null
+      --region "$REGION" "${PROFILE_ARGS[@]}"
     SECRET_EXISTS="false"
   fi
 
@@ -83,7 +95,7 @@ for secret_name in "${SECRET_NAMES[@]}"; do
     aws secretsmanager put-secret-value \
       --secret-id "$secret_name" \
       --secret-string "$secret_value" \
-      --region "$REGION" >/dev/null
+      --region "$REGION" "${PROFILE_ARGS[@]}"
     unset secret_value
   fi
 done
