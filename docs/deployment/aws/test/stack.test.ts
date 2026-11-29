@@ -12,7 +12,7 @@ const env = {
 };
 
 describe('Oky CDK stacks', () => {
-  test('network stack creates one public and private subnet in each of two AZs for development', () => {
+  test('network stack creates one NAT gateway and public/private subnets in two AZs for development', () => {
     const app = new cdk.App();
     const stack = new NetworkStack(app, 'TestNetwork', {
       env,
@@ -26,6 +26,7 @@ describe('Oky CDK stacks', () => {
     template.resourceCountIs('AWS::EC2::VPC', 1);
     template.resourceCountIs('AWS::EC2::VPCEndpoint', 4);
     template.resourceCountIs('AWS::EC2::Subnet', 4);
+    template.resourceCountIs('AWS::EC2::NatGateway', 1);
   });
 
   test('network stack creates two AZs for production', () => {
@@ -42,9 +43,10 @@ describe('Oky CDK stacks', () => {
     template.resourceCountIs('AWS::EC2::VPC', 1);
     template.resourceCountIs('AWS::EC2::VPCEndpoint', 4);
     template.resourceCountIs('AWS::EC2::Subnet', 4);
+    template.resourceCountIs('AWS::EC2::NatGateway', 2);
   });
 
-  test('database stack uses two isolated subnet AZs for a development cluster', () => {
+  test('database stack uses two private subnet AZs for a development cluster', () => {
     const app = new cdk.App();
     const stack = new DatabaseStack(app, 'TestDatabase', {
       env,
@@ -60,6 +62,31 @@ describe('Oky CDK stacks', () => {
     const template = Template.fromStack(stack);
 
     template.resourceCountIs('AWS::RDS::DBCluster', 1);
+    template.hasResourceProperties('AWS::SSM::Parameter', {
+      Name: '/oky/database/storage-key-arn',
+      Type: 'String',
+    });
+  });
+
+  test('database stack defaults to PostgreSQL 17.9', () => {
+    const app = new cdk.App();
+    const stack = new DatabaseStack(app, 'TestDatabaseDefaults', {
+      env,
+      environmentName: 'development',
+      deploymentMode: 'development',
+      availabilityZoneCount: 1,
+      vpcCidr: '10.10.0.0/16',
+      minCapacity: 0,
+      maxCapacity: 1,
+      autoPauseDurationSeconds: 300,
+      backupRetentionDays: 7,
+    });
+    const template = Template.fromStack(stack);
+
+    template.hasResourceProperties('AWS::RDS::DBCluster', {
+      Engine: 'aurora-postgresql',
+      EngineVersion: '17.9',
+    });
   });
 
   test('repository stack creates API and CMS repositories', () => {
@@ -129,12 +156,15 @@ describe('Oky CDK stacks', () => {
 
     for (const service of Object.values(services) as Array<{
       Properties: { NetworkConfiguration: {
-        AwsvpcConfiguration: { Subnets: unknown[] };
+        AwsvpcConfiguration: { AssignPublicIp: string; Subnets: unknown[] };
       } };
     }>) {
       expect(
         service.Properties.NetworkConfiguration.AwsvpcConfiguration.Subnets,
       ).toHaveLength(1);
+      expect(
+        service.Properties.NetworkConfiguration.AwsvpcConfiguration.AssignPublicIp,
+      ).toBe('DISABLED');
     }
   });
 
@@ -159,5 +189,75 @@ describe('Oky CDK stacks', () => {
     template.hasParameter('CmsImageTag', { Default: 'cms-release-2' });
     expect(taskDefinitions).toContain('"Ref":"ApiImageTag"');
     expect(taskDefinitions).toContain('"Ref":"CmsImageTag"');
+
+    for (const [family, repositoryParameterName, tagParameterName] of [
+      ['oky-ecs-api-task', 'okyecrapirepositoryuri', 'ApiImageTag'],
+      ['oky-ecs-cms-task', 'okyecrcmsrepositoryuri', 'CmsImageTag'],
+    ]) {
+      const taskDefinition = Object.values(
+        template.findResources('AWS::ECS::TaskDefinition'),
+      ).find((resource) => (
+        resource as { Properties: { Family: string } }
+      ).Properties.Family === family) as {
+        Properties: {
+          ContainerDefinitions: Array<{
+            Image: { 'Fn::Join': [string, unknown[]] };
+          }>;
+        };
+      };
+      const imageParts = taskDefinition.Properties.ContainerDefinitions[0]
+        .Image['Fn::Join'][1];
+
+      expect(imageParts).toEqual([
+        expect.objectContaining({
+          Ref: expect.stringContaining(repositoryParameterName),
+        }),
+        ':',
+        { Ref: tagParameterName },
+      ]);
+    }
+  });
+
+  test('application stack resolves complete secret ARNs and grants access only to each task secret set', () => {
+    const app = new cdk.App();
+    const stack = new ApplicationStack(app, 'TestApplicationSecretPermissions', {
+      env,
+      environmentName: 'development',
+      deploymentMode: 'development',
+      apiDomainName: 'api.example.com',
+      cmsDomainName: 'cms.example.com',
+      vpcCidr: '10.10.0.0/16',
+    });
+    const template = Template.fromStack(stack);
+    const policies = template.findResources('AWS::IAM::Policy');
+    const apiPolicy = JSON.stringify(
+      Object.values(policies).find((policy) => (
+        policy as { Properties: { PolicyName: string } }
+      ).Properties.PolicyName.includes('ApiTaskSecretAccessPolicy')),
+    );
+    const cmsPolicy = JSON.stringify(
+      Object.values(policies).find((policy) => (
+        policy as { Properties: { PolicyName: string } }
+      ).Properties.PolicyName.includes('CmsTaskSecretAccessPolicy')),
+    );
+    const taskDefinitions = JSON.stringify(
+      template.findResources('AWS::ECS::TaskDefinition'),
+    );
+
+    expect(apiPolicy).toContain('okyapiapplicationsecretarn');
+    expect(apiPolicy).toContain('okydatabasecredentialssecretarn');
+    expect(apiPolicy).not.toContain('okycms');
+    expect(apiPolicy).toContain('kms:Decrypt');
+
+    expect(cmsPolicy).toContain('okycmspassportsecretarn');
+    expect(cmsPolicy).toContain('okycmsgoogleapplicationcredentialsarn');
+    expect(cmsPolicy).toContain('okycmsfirebaseserviceaccountbase64arn');
+    expect(cmsPolicy).toContain('okydatabasecredentialssecretarn');
+    expect(cmsPolicy).not.toContain('okyapiapplicationsecretarn');
+    expect(cmsPolicy).toContain('kms:Decrypt');
+
+    expect(taskDefinitions).toContain('okyapiapplicationsecretarn');
+    expect(taskDefinitions).toContain('okycmspassportsecretarn');
+    expect(taskDefinitions).not.toContain('/oky/api/application-secret-');
   });
 });

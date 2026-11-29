@@ -98,6 +98,18 @@ for secret_name in "${SECRET_NAMES[@]}"; do
       --region "$REGION" "${PROFILE_ARGS[@]}"
     unset secret_value
   fi
+
+  secret_arn=$(aws secretsmanager describe-secret \
+    --secret-id "$secret_name" \
+    --query ARN \
+    --output text \
+    --region "$REGION" "${PROFILE_ARGS[@]}")
+  aws ssm put-parameter \
+    --name "${secret_name}-arn" \
+    --type String \
+    --value "$secret_arn" \
+    --overwrite \
+    --region "$REGION" "${PROFILE_ARGS[@]}"
 done
 
 echo "Task secrets are ready in account $TARGET_ACCOUNT_ID, region $REGION"

@@ -33,6 +33,7 @@ const regionalCertificateArn = process.env.REGIONAL_CERTIFICATE_ARN || undefined
 const cloudFrontCertificateArn = process.env.CLOUDFRONT_CERTIFICATE_ARN || undefined;
 const cloudFrontEnabled = process.env.CLOUDFRONT_ENABLED === 'true';
 const cloudFrontPrefixListId = process.env.CLOUDFRONT_PREFIX_LIST_ID || '';
+const postgresVersion = process.env.POSTGRES_VERSION || '17.9';
 const component = process.env.CDK_COMPONENT || 'all';
 
 const env = { account, region };
@@ -65,6 +66,7 @@ if (component === 'all' || component === 'database') {
     autoPauseDurationSeconds: Number(process.env.DATABASE_AUTO_PAUSE_DURATION_SECONDS || 300),
     backupRetentionDays: Number(process.env.DATABASE_BACKUP_RETENTION_DAYS
       || (deploymentMode === 'production' ? 35 : 7)),
+    postgresVersion,
   });
 }
 

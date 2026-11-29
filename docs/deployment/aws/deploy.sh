@@ -21,6 +21,7 @@ CLOUDFRONT_CERTIFICATE_REQUEST="false"
 CLOUDFRONT_CERTIFICATE_ARN=""
 CLOUDFRONT_ENABLED="false"
 CLOUDFRONT_PREFIX_LIST_ID=""
+POSTGRES_VERSION="17.9"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -43,6 +44,7 @@ while [ $# -gt 0 ]; do
     --cloudfront-certificate-arn) CLOUDFRONT_CERTIFICATE_ARN="${2:?--cloudfront-certificate-arn requires a value}"; shift 2 ;;
     --cloudfront) CLOUDFRONT_ENABLED="true"; shift ;;
     --cloudfront-prefix-list-id) CLOUDFRONT_PREFIX_LIST_ID="${2:?--cloudfront-prefix-list-id requires a value}"; shift 2 ;;
+    --postgres-version) POSTGRES_VERSION="${2:?--postgres-version requires a value}"; shift 2 ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
 done
@@ -116,6 +118,7 @@ export CLOUDFRONT_CERTIFICATE_REQUEST
 export CLOUDFRONT_CERTIFICATE_ARN
 export CLOUDFRONT_ENABLED
 export CLOUDFRONT_PREFIX_LIST_ID
+export POSTGRES_VERSION
 
 cdk_args=(--tags "Project=Oky" --tags "Environment=$DEPLOYMENT_ENVIRONMENT" --require-approval any-change "${PROFILE_ARGS[@]}")
 application_cdk_args=(

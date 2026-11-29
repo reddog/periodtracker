@@ -12,9 +12,10 @@ Deploy in this order:
 3. `OkyDatabase`
 4. `OkyRegionalCertificate` or `OkyCloudFrontCertificate`, when HTTPS is enabled
 5. Task Secrets bootstrap
-6. Container image push
-7. `OkyApplication`
-8. `OkyCloudFront`, when CloudFront is enabled
+6. Existing database migration, when applicable
+7. Container image push
+8. `OkyApplication`
+9. `OkyCloudFront`, when CloudFront is enabled
 
 The stacks communicate through SSM parameters under `/oky/*`; they do not share CloudFormation outputs.
 
@@ -31,11 +32,15 @@ The stacks communicate through SSM parameters under `/oky/*`; they do not share 
 - Deployment environment: `development`
 - Deployment mode: `development`
 
-The VPC always has two AZs, with one public and one isolated/private subnet in
-each AZ. This gives Aurora at least two distinct subnet AZs. Development places
-the database writer, ECS tasks, and interface endpoints in AZ 0. Production places
-the database reader and ECS tasks in both AZs, and interface endpoints have an
-ENI in each AZ.
+The VPC always has two AZs, with one public and one private subnet in each AZ.
+The private subnets route outbound internet traffic through NAT gateways owned
+by the `OkyNetwork` stack: one NAT gateway for development and one per AZ for
+production. This keeps the database and ECS tasks private while providing the
+outbound connectivity needed before the application stack is deployed.
+
+Development places the database writer, ECS tasks, and interface endpoints in
+AZ 0. Production places the database reader and ECS tasks in both AZs, and
+interface endpoints have an ENI in each AZ.
 
 The Application Load Balancer remains in both AZs in all deployment modes because
 AWS requires an ALB to span at least two AZs. Development can therefore keep ECS
@@ -49,6 +54,9 @@ CDK synthesis. ALB cross-zone load balancing cannot be disabled.
 
 The profile may identify a management account. `--deploy-account-id` identifies the complete deployment account.
 
+./deploy.sh --profile management-profile --deploy-account-id 123456789012 \
+  --component database \
+  --postgres-version 17.9
 ```bash
 ./deploy.sh \
   --profile management-profile \
@@ -67,6 +75,7 @@ The script verifies the assumed account identity before running CDK.
 ./deploy.sh --profile management-profile --deploy-account-id 123456789012 --component network
 ./deploy.sh --profile management-profile --deploy-account-id 123456789012 --component ecr
 ./deploy.sh --profile management-profile --deploy-account-id 123456789012 --component database
+# Migrate existing database if required
 ./scripts/create-task-secrets.sh --profile management-profile --deploy-account-id 123456789012
 ./scripts/migrate-images.sh --profile management-profile --deploy-account-id 123456789012 \
   --source-account-id 987654321098 \
@@ -87,6 +96,17 @@ Use `--component all` to deploy the complete regional stack set.
 used by the application stack. Both default to `latest`. They should match the
 tag passed to `push-images.sh --image-tag` for a fresh build, or the
 `--target-api-tag` and `--target-cms-tag` values used by `migrate-images.sh`.
+
+Run the task-secret bootstrap after the secrets are created or before every
+application-stack deployment. In addition to creating missing values, the
+script publishes each complete Secrets Manager ARN to a matching SSM parameter:
+for example, `/oky/api/application-secret` is published as
+`/oky/api/application-secret-arn`.
+
+The application stack resolves those complete ARNs for ECS. The API execution
+role can read only the API application and shared database secrets, while the
+CMS execution role can read only the three CMS secrets and the shared database
+secret. Both roles can decrypt the database credential secret with its KMS key.
 
 ## Migrating existing ECR images
 
@@ -202,6 +222,253 @@ preserved tags and publish each selected image under one explicit destination
 tag.
 
 `--copy-tool skopeo` and `--copy-tool docker` override automatic selection.
+
+## Migrating an existing PostgreSQL database
+
+Use separate `export-database.sh` and `import-database.sh` scripts from VPC
+CloudShell environments in the source and target accounts. An ordinary
+CloudShell session cannot route to either private RDS endpoint.
+
+For export, configure source CloudShell with the existing API ECS task security
+group. That security group is already allowed on the source RDS security group,
+so no new source security group or database ingress rule is needed. Select a
+source CloudShell subnet that can route to both the source database and S3.
+
+Do not make either database public. The target application stack is not yet
+deployed, so its ECS task security group does not exist. Perform the following in a CloudShell in the target account, or locally with the appropriate AWS profile if required. Create a temporary target migration security group:
+
+Previously deployed stacks provide the required configuration values either as stack outputs or by storing values in Parameter Store.
+
+Stack | Output Variable
+------|----------------
+OkyNetwork | VpcId
+
+Parameter Store Parameters:
+
+/oky/database/security-group-id
+
+```bash
+OKY_VPC_ID="$(aws cloudformation describe-stacks \
+  --stack-name OkyNetwork \
+  --query "Stacks[0].Outputs[?OutputKey=='VpcId'].OutputValue" \
+  --output text)"
+
+OKY_CLOUDSHELL_SG_ID="$(aws ec2 create-security-group \
+  --group-name oky-database-migration-cloudshell \
+  --description "Temporary CloudShell access for Oky database migration" \
+  --vpc-id "$OKY_VPC_ID" \
+  --query GroupId --output text)"
+
+OKY_DATABASE_SG_ID="$(aws ssm get-parameter \
+  --name /oky/database/security-group-id \
+  --query "Parameter.Value" \
+  --output text)"
+
+aws ec2 authorize-security-group-ingress \
+  --group-id "$OKY_DATABASE_SG_ID" \
+  --protocol tcp \
+  --port 5432 \
+  --source-group "$OKY_CLOUDSHELL_SG_ID"
+```
+
+Create or select the target-account VPC CloudShell environment using the first
+private subnet (`/oky/network/private-subnet-0-id`) and the newly created
+security group. The NAT gateway deployed by `OkyNetwork` provides outbound
+connectivity for CloudShell independently of the application stack. Remove the
+RDS ingress and, after detaching it from CloudShell, delete the temporary
+target security group after verification.
+
+The export script takes the source endpoint, username, and database name as
+command-line arguments. It deliberately does not accept the source password as
+an argument, because shell history and process logs may expose it. The script
+prompts with hidden terminal input and stores the password only in `PGPASSWORD`
+for the duration of the PostgreSQL commands.
+
+The import reads the generated target database credentials directly from
+Secrets Manager at `/oky/database/credentials`. It does not use SSM. The target
+secret contains the target `username`, `password`, `host`, `port`, and `dbname`.
+The source database name is retained for provenance; it does not need to match
+the target secret's `dbname`.
+
+The export script creates a new private, AES-256 encrypted general-purpose
+bucket in the source account's account-regional namespace. The base name is a
+random value; AWS requires the account ID, Region, and `-an` suffix on the final
+account-regional bucket name. This namespace is local to the source account and
+Region, so it does not contend with the global bucket namespace. Versioning is
+not enabled: a fresh export can recreate all three temporary artifacts. For a
+repeat migration, pass `--bucket-name` with the bucket created by the first
+run. The script verifies that the named bucket exists and reuses it rather than
+creating another bucket. Each export uses a unique UTC filename such as
+`20261128T214500Z.dump`; the script prints the complete S3 URI to use for import.
+
+`--target-account-id` is required. The export script grants only that account permission to read the export
+objects. The target CloudShell execution principal must also have
+identity-policy permission for `s3:GetObject` on the bucket. This two-sided
+authorization is necessary for cross-account S3 access.
+
+Run each script directly in CloudShell in its respective account. The current
+CloudShell execution principal needs the permissions below; no role assumption
+logic is performed by either script.
+
+The source-account policy must permit creation and configuration of the
+temporary bucket and upload of the three export objects:
+
+```bash
+cat > source-database-migration-policy.json <<'EOF'
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CreateAndConfigureExportBucket",
+      "Effect": "Allow",
+      "Action": [
+        "s3:CreateBucket",
+        "s3:ListBucket",
+        "s3:PutBucketPublicAccessBlock",
+        "s3:PutEncryptionConfiguration",
+        "s3:PutBucketOwnershipControls",
+        "s3:PutBucketPolicy"
+      ],
+      "Resource": [
+        "arn:aws:s3:::oky-db-*-111111111111-eu-west-2-an",
+        "arn:aws:s3:::oky-db-*-111111111111-eu-west-2-an/*"
+      ]
+    },
+    {
+      "Sid": "UploadExportObjects",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::oky-db-*-111111111111-eu-west-2-an/*"
+    }
+  ]
+}
+EOF
+```
+
+The target-account CloudShell policy must permit reading the source export and
+the target database secret. Replace the KMS key ARN with the database storage
+key created by the target database stack:
+
+```bash
+cat > target-database-migration-policy.json <<'EOF'
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadSourceExport",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::oky-db-*-111111111111-eu-west-2-an/*"
+    },
+    {
+      "Sid": "ReadTargetDatabaseSecret",
+      "Effect": "Allow",
+      "Action": "secretsmanager:GetSecretValue",
+      "Resource": "arn:aws:secretsmanager:eu-west-2:222222222222:secret:/oky/database/credentials-*"
+    },
+    {
+      "Sid": "DecryptTargetDatabaseSecret",
+      "Effect": "Allow",
+      "Action": "kms:Decrypt",
+      "Resource": "<target-database-storage-key-arn>"
+    }
+  ]
+}
+EOF
+```
+
+Attach or merge the appropriate policy into the current CloudShell execution
+role in each account. The source permissions do not include Secrets Manager
+access because the source database credentials are entered at runtime.
+
+Install `jq` and a PostgreSQL client. The scripts query the server and
+`pg_dump`/`pg_restore` major versions before migration. If the client is too
+old, they offer to update it with `sudo dnf install postgresql<major>`. Decline
+the prompt to leave CloudShell unchanged and install the client manually.
+`pg_restore` must be at least as new as the archive's source server, and the
+target database must not be older than that source server; a client update
+cannot solve a source-newer-than-target incompatibility.
+
+```bash
+sudo dnf install -y jq
+sudo dnf swap -y postgresql16 postgresql17
+```
+
+Export from the old database:
+
+```bash
+./export-database.sh \
+  --target-account-id 222222222222 \
+  --database-host old-cluster.cluster-xxxxxxxx.eu-west-2.rds.amazonaws.com \
+  --database-username old_oky_user \
+  --database-name oky
+```
+
+The script then prompts for the source password without displaying it.
+To repeat the export later:
+
+```bash
+./export-database.sh \
+  --target-account-id 222222222222 \
+  --database-host old-cluster.cluster-xxxxxxxx.eu-west-2.rds.amazonaws.com \
+  --database-username old_oky_user \
+  --database-name oky
+```
+
+The export prints the exact `--staging-uri` to pass to the target. Import into
+the deployed target database:
+
+```bash
+./import-database.sh \
+  --staging-uri s3://oky-db-<random>-111111111111-eu-west-2-an/20261128T214500Z.dump
+```
+
+If the target database was initialized by the application before cutover, add
+`--replace-existing`. This makes `pg_restore` use `--clean --if-exists` and
+therefore requires a maintenance window. Without that flag, an existing table
+is not replaced: `pg_restore --exit-on-error` stops when its definition already
+exists. With the flag, the script lists archived tables and reports target
+tables that already conflict, warns that all archived objects will be dropped,
+and requires typing `REPLACE <database-name>`. The preflight report is intended
+for ordinary schema-qualified PostgreSQL table names; the destructive
+confirmation still covers every archived object. The script checks the archive
+with `pg_restore --list`, verifies its SHA-256 checksum, and refuses to restore
+an invalid archive. The source database name recorded in the manifest is
+informational: `pg_restore` connects to the database named by the target
+secret's `dbname`, so the source and target database names may differ.
+
+The schema, tables, sequences, data, and object ACLs use the standard PostgreSQL
+`pg_dump` custom format and `pg_restore`; no table data is exported through
+custom SQL. The `pg_dump` archive includes database-level ACLs and object ACLs,
+and `pg_restore` restores them. Restoring with `--no-owner` makes the different
+target RDS login own the restored objects instead of attempting to recreate the
+source ownership or copy its password.
+
+The one custom SQL step handles a standard cross-account role-name mismatch.
+An ACL grant is stored with the grantee name (the source login), and
+`pg_restore` does not rewrite that name to the target login. The import therefore
+creates the source name as a `NOLOGIN` role when required and grants it to the
+target login. This preserves the archived permissions without copying the
+source password; the target secret remains the sole source of the target
+username and password. Independently named role grantees beyond the main
+database login must be prepared in the target before import.
+
+After validation, remove the temporary target ingress and security group:
+
+```bash
+aws ec2 revoke-security-group-ingress \
+  --group-id <Oky-database-security-group-ID> \
+  --protocol tcp \
+  --port 5432 \
+  --source-group "$OKY_CLOUDSHELL_SG_ID"
+
+aws ec2 delete-security-group \
+  --group-id "$OKY_CLOUDSHELL_SG_ID"
+```
+
+Delete the source-account bucket after validation. Stop source application
+writes before export and keep them stopped until the target is verified so
+changes are not lost between the logical dump and the cutover.
 
 ## HTTPS certificates
 

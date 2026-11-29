@@ -19,6 +19,11 @@ export const DEFAULT_REGION = 'eu-west-2';
 export const DEFAULT_API_DOMAIN = 'api.okyapp.info';
 export const DEFAULT_CMS_DOMAIN = 'cms.okyapp.info';
 export const DEFAULT_IMAGE_TAG = 'latest';
+export const PGSSLMODE = 'no-verify';
+export const API_NODE_OPTIONS = '';
+export const CMS_NODE_OPTIONS = '--max-old-space-size=768';
+export const API_HEALTH_CHECK_PATH = '/';
+export const CMS_HEALTH_CHECK_PATH = '/health/live';
 
 export const TASK_SECRET_NAMES = {
   databaseCredentials: '/oky/database/credentials',
@@ -26,4 +31,13 @@ export const TASK_SECRET_NAMES = {
   cmsPassportSecret: '/oky/cms/passport-secret',
   cmsGoogleApplicationCredentials: '/oky/cms/google-application-credentials',
   cmsFirebaseServiceAccount: '/oky/cms/firebase-service-account-base64',
+} as const;
+
+export const TASK_SECRET_ARN_PARAMETERS = {
+  apiApplicationSecret: '/oky/api/application-secret-arn',
+  cmsPassportSecret: '/oky/cms/passport-secret-arn',
+  cmsGoogleApplicationCredentials: '/oky/cms/google-application-credentials-arn',
+  cmsFirebaseServiceAccount: '/oky/cms/firebase-service-account-base64-arn',
+  databaseCredentials: '/oky/database/credentials-secret-arn',
+  databaseStorageKey: '/oky/database/storage-key-arn',
 } as const;

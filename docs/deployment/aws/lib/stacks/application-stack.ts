@@ -9,16 +9,25 @@ import {
   StackProps,
 } from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
-import * as ecr from 'aws-cdk-lib/aws-ecr';
 import * as ecs from 'aws-cdk-lib/aws-ecs';
 import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
 import * as iam from 'aws-cdk-lib/aws-iam';
+import * as kms from 'aws-cdk-lib/aws-kms';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as acm from 'aws-cdk-lib/aws-certificatemanager';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
 import { Construct } from 'constructs';
-import { DEFAULT_IMAGE_TAG, DeploymentMode, TASK_SECRET_NAMES } from '../config';
+import {
+  API_HEALTH_CHECK_PATH,
+  API_NODE_OPTIONS,
+  CMS_HEALTH_CHECK_PATH
+  CMS_NODE_OPTIONS,
+  DEFAULT_IMAGE_TAG,
+  DeploymentMode,
+  PGSSLMODE,
+  TASK_SECRET_ARN_PARAMETERS,
+} from '../config';
 
 export interface ApplicationStackProps extends StackProps {
   readonly deploymentMode: DeploymentMode;
@@ -44,6 +53,10 @@ export class ApplicationStack extends Stack {
       this,
       '/oky/network/public-subnet-ids',
     ));
+    const privateSubnetIds = Fn.split(',', ssm.StringParameter.valueForStringParameter(
+      this,
+      '/oky/network/private-subnet-ids',
+    ));
     const availabilityZones = [
       Fn.select(0, Fn.getAzs(this.region)),
       Fn.select(1, Fn.getAzs(this.region)),
@@ -57,8 +70,12 @@ export class ApplicationStack extends Stack {
         Fn.select(0, publicSubnetIds),
         Fn.select(1, publicSubnetIds),
       ],
+      privateSubnetIds: [
+        Fn.select(0, privateSubnetIds),
+        Fn.select(1, privateSubnetIds),
+      ],
     });
-    for (const subnet of vpc.publicSubnets) {
+    for (const subnet of [...vpc.publicSubnets, ...vpc.privateSubnets]) {
       Annotations.of(subnet).acknowledgeWarning(
         '@aws-cdk/aws-ec2:noSubnetRouteTableId',
       );
@@ -104,17 +121,6 @@ export class ApplicationStack extends Stack {
       this,
       '/oky/ecr/cms-repository-uri',
     );
-    const apiRepository = ecr.Repository.fromRepositoryName(
-      this,
-      'ApiRepository',
-      apiRepositoryUri.split('/').slice(-2).join('/'),
-    );
-    const cmsRepository = ecr.Repository.fromRepositoryName(
-      this,
-      'CmsRepository',
-      cmsRepositoryUri.split('/').slice(-2).join('/'),
-    );
-
     const apiDomainName = new CfnParameter(this, 'ApiServiceDomainName', {
       type: 'String',
       default: props.apiDomainName,
@@ -205,29 +211,45 @@ export class ApplicationStack extends Stack {
     const apiExecutionRole = createExecutionRole(this, 'ApiTaskExecutionRole');
     const cmsExecutionRole = createExecutionRole(this, 'CmsTaskExecutionRole');
 
-    const applicationSecret = secretsmanager.Secret.fromSecretNameV2(
+    const applicationSecretArn = ssm.StringParameter.valueForStringParameter(
+      this,
+      TASK_SECRET_ARN_PARAMETERS.apiApplicationSecret,
+    );
+    const applicationSecret = secretsmanager.Secret.fromSecretCompleteArn(
       this,
       'ApplicationSecret',
-      TASK_SECRET_NAMES.apiApplicationSecret,
+      applicationSecretArn,
     );
-    const passportSecret = secretsmanager.Secret.fromSecretNameV2(
+    const passportSecretArn = ssm.StringParameter.valueForStringParameter(
+      this,
+      TASK_SECRET_ARN_PARAMETERS.cmsPassportSecret,
+    );
+    const passportSecret = secretsmanager.Secret.fromSecretCompleteArn(
       this,
       'PassportSecret',
-      TASK_SECRET_NAMES.cmsPassportSecret,
+      passportSecretArn,
     );
-    const googleCredentialsSecret = secretsmanager.Secret.fromSecretNameV2(
+    const googleCredentialsSecretArn = ssm.StringParameter.valueForStringParameter(
+      this,
+      TASK_SECRET_ARN_PARAMETERS.cmsGoogleApplicationCredentials,
+    );
+    const googleCredentialsSecret = secretsmanager.Secret.fromSecretCompleteArn(
       this,
       'GoogleCredentialsSecret',
-      TASK_SECRET_NAMES.cmsGoogleApplicationCredentials,
+      googleCredentialsSecretArn,
     );
-    const firebaseSecret = secretsmanager.Secret.fromSecretNameV2(
+    const firebaseSecretArn = ssm.StringParameter.valueForStringParameter(
+      this,
+      TASK_SECRET_ARN_PARAMETERS.cmsFirebaseServiceAccount,
+    );
+    const firebaseSecret = secretsmanager.Secret.fromSecretCompleteArn(
       this,
       'FirebaseSecret',
-      TASK_SECRET_NAMES.cmsFirebaseServiceAccount,
+      firebaseSecretArn,
     );
     const databaseCredentialsSecretArn = ssm.StringParameter.valueForStringParameter(
       this,
-      '/oky/database/credentials-secret-arn',
+      TASK_SECRET_ARN_PARAMETERS.databaseCredentials,
     );
     const databaseCredentialsSecret = secretsmanager.Secret.fromSecretCompleteArn(
       this,
@@ -235,21 +257,44 @@ export class ApplicationStack extends Stack {
       databaseCredentialsSecretArn,
     );
 
-    applicationSecret.grantRead(apiExecutionRole);
-    passportSecret.grantRead(cmsExecutionRole);
-    googleCredentialsSecret.grantRead(cmsExecutionRole);
-    firebaseSecret.grantRead(cmsExecutionRole);
-    databaseCredentialsSecret.grantRead(apiExecutionRole);
-    databaseCredentialsSecret.grantRead(cmsExecutionRole);
+    const apiSecretAccessPolicy = createSecretReadPolicy(
+      this,
+      'ApiTaskSecretAccessPolicy',
+      apiExecutionRole,
+      [
+        applicationSecret,
+        databaseCredentialsSecret,
+      ],
+    );
+    const cmsSecretAccessPolicy = createSecretReadPolicy(
+      this,
+      'CmsTaskSecretAccessPolicy',
+      cmsExecutionRole,
+      [
+        passportSecret,
+        googleCredentialsSecret,
+        firebaseSecret,
+        databaseCredentialsSecret,
+      ],
+    );
 
-    const databaseHost = ssm.StringParameter.valueForStringParameter(
+    const databaseStorageKeyArn = ssm.StringParameter.valueForStringParameter(
       this,
-      '/oky/database/endpoint',
+      TASK_SECRET_ARN_PARAMETERS.databaseStorageKey,
     );
-    const databasePort = ssm.StringParameter.valueForStringParameter(
+    const databaseStorageKey = kms.Key.fromKeyArn(
       this,
-      '/oky/database/port',
+      'DatabaseStorageKey',
+      databaseStorageKeyArn,
     );
+    apiSecretAccessPolicy.addStatements(new iam.PolicyStatement({
+      actions: ['kms:Decrypt'],
+      resources: [databaseStorageKey.keyArn],
+    }));
+    cmsSecretAccessPolicy.addStatements(new iam.PolicyStatement({
+      actions: ['kms:Decrypt'],
+      resources: [databaseStorageKey.keyArn],
+    }));
 
     const ecsCluster = new ecs.Cluster(this, 'EcsCluster', {
       vpc,
@@ -257,8 +302,8 @@ export class ApplicationStack extends Stack {
       enableFargateCapacityProviders: true,
     });
     const apiAndCmsSubnets = props.deploymentMode === 'production'
-      ? { subnetType: ec2.SubnetType.PUBLIC }
-      : { subnets: [vpc.publicSubnets[0]] };
+      ? { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS }
+      : { subnets: [vpc.privateSubnets[0]] };
 
     const apiTask = new ecs.FargateTaskDefinition(this, 'ApiTaskDefinition', {
       family: 'oky-ecs-api-task',
@@ -270,19 +315,21 @@ export class ApplicationStack extends Stack {
       },
       executionRole: apiExecutionRole,
     });
+    apiTask.node.addDependency(apiSecretAccessPolicy);
     const apiContainer = apiTask.addContainer('ApiContainer', {
-      image: ecs.ContainerImage.fromEcrRepository(apiRepository, apiImageTag.valueAsString),
+      image: ecs.ContainerImage.fromRegistry(
+        `${apiRepositoryUri}:${apiImageTag.valueAsString}`,
+      ),
       logging: ecs.LogDrivers.awsLogs({ logGroup: apiLogGroup, streamPrefix: 'api' }),
       environment: {
         NODE_ENV: nodeEnv.valueAsString,
+        NODE_OPTIONS: API_NODE_OPTIONS,
         DELETE_ACCOUNT_URL: deleteAccountUrl.valueAsString,
         API_PORT: '3000',
+        PGSSLMODE: PGSSLMODE,
         DATABASE_TYPE: 'postgres',
         DATABASE_SYNCHRONIZE: 'false',
         DATABASE_LOGGING: 'true',
-        DATABASE_HOST: databaseHost,
-        DATABASE_PORT: databasePort,
-        DATABASE_NAME: 'oky',
         DATABASE_SCHEMA: databaseSchema.valueAsString,
         USE_AVATAR_CUSTOMIZATION: 'true',
       },
@@ -290,6 +337,9 @@ export class ApplicationStack extends Stack {
         APPLICATION_SECRET: ecs.Secret.fromSecretsManager(applicationSecret),
         DATABASE_USERNAME: ecs.Secret.fromSecretsManager(databaseCredentialsSecret, 'username'),
         DATABASE_PASSWORD: ecs.Secret.fromSecretsManager(databaseCredentialsSecret, 'password'),
+        DATABASE_HOST: ecs.Secret.fromSecretsManager(databaseCredentialsSecret, 'host'),
+        DATABASE_PORT: ecs.Secret.fromSecretsManager(databaseCredentialsSecret, 'port'),
+        DATABASE_NAME: ecs.Secret.fromSecretsManager(databaseCredentialsSecret, 'dbname'),
       },
     });
     apiContainer.addPortMappings({ containerPort: 3000, protocol: ecs.Protocol.TCP });
@@ -304,17 +354,19 @@ export class ApplicationStack extends Stack {
       },
       executionRole: cmsExecutionRole,
     });
+    cmsTask.node.addDependency(cmsSecretAccessPolicy);
     const cmsContainer = cmsTask.addContainer('CmsContainer', {
-      image: ecs.ContainerImage.fromEcrRepository(cmsRepository, cmsImageTag.valueAsString),
+      image: ecs.ContainerImage.fromRegistry(
+        `${cmsRepositoryUri}:${cmsImageTag.valueAsString}`,
+      ),
       logging: ecs.LogDrivers.awsLogs({ logGroup: cmsLogGroup, streamPrefix: 'cms' }),
       environment: {
         NODE_ENV: nodeEnv.valueAsString,
+        NODE_OPTIONS: CMS_NODE_OPTIONS,
+        PGSSLMODE: PGSSLMODE,
         DATABASE_TYPE: 'postgres',
         DATABASE_SYNCHRONIZE: 'false',
         DATABASE_LOGGING: 'false',
-        DATABASE_HOST: databaseHost,
-        DATABASE_PORT: databasePort,
-        DATABASE_NAME: 'oky',
         DATABASE_SCHEMA: databaseSchema.valueAsString,
       },
       secrets: {
@@ -323,6 +375,9 @@ export class ApplicationStack extends Stack {
         FIREBASE_SERVICE_ACCOUNT_BASE64: ecs.Secret.fromSecretsManager(firebaseSecret),
         DATABASE_USERNAME: ecs.Secret.fromSecretsManager(databaseCredentialsSecret, 'username'),
         DATABASE_PASSWORD: ecs.Secret.fromSecretsManager(databaseCredentialsSecret, 'password'),
+        DATABASE_HOST: ecs.Secret.fromSecretsManager(databaseCredentialsSecret, 'host'),
+        DATABASE_PORT: ecs.Secret.fromSecretsManager(databaseCredentialsSecret, 'port'),
+        DATABASE_NAME: ecs.Secret.fromSecretsManager(databaseCredentialsSecret, 'dbname'),
       },
     });
     cmsContainer.addPortMappings({ containerPort: 5000, protocol: ecs.Protocol.TCP });
@@ -331,7 +386,7 @@ export class ApplicationStack extends Stack {
       cluster: ecsCluster,
       taskDefinition: apiTask,
       desiredCount: apiDesiredCount.valueAsNumber,
-      assignPublicIp: true,
+      assignPublicIp: false,
       securityGroups: [apiTaskSecurityGroup],
       vpcSubnets: apiAndCmsSubnets,
       healthCheckGracePeriod: Duration.seconds(60),
@@ -339,11 +394,12 @@ export class ApplicationStack extends Stack {
       minHealthyPercent: 100,
       maxHealthyPercent: 200,
     });
+    apiService.node.addDependency(apiSecretAccessPolicy);
     const cmsService = new ecs.FargateService(this, 'CmsService', {
       cluster: ecsCluster,
       taskDefinition: cmsTask,
       desiredCount: cmsDesiredCount.valueAsNumber,
-      assignPublicIp: true,
+      assignPublicIp: false,
       securityGroups: [cmsTaskSecurityGroup],
       vpcSubnets: apiAndCmsSubnets,
       healthCheckGracePeriod: Duration.seconds(60),
@@ -351,6 +407,7 @@ export class ApplicationStack extends Stack {
       minHealthyPercent: 100,
       maxHealthyPercent: 200,
     });
+    cmsService.node.addDependency(cmsSecretAccessPolicy);
 
     configureAutoscaling(apiService, 'ApiAutoScaling', props.deploymentMode);
     configureAutoscaling(cmsService, 'CmsAutoScaling', props.deploymentMode);
@@ -360,14 +417,14 @@ export class ApplicationStack extends Stack {
       port: 3000,
       protocol: elbv2.ApplicationProtocol.HTTP,
       targetType: elbv2.TargetType.IP,
-      healthCheck: { path: '/health', interval: Duration.seconds(30) },
+      healthCheck: { path: API_HEALTH_CHECK_PATH, interval: Duration.seconds(30) },
     });
     const cmsTargetGroup = new elbv2.ApplicationTargetGroup(this, 'CmsTargetGroup', {
       vpc,
       port: 5000,
       protocol: elbv2.ApplicationProtocol.HTTP,
       targetType: elbv2.TargetType.IP,
-      healthCheck: { path: '/health', interval: Duration.seconds(30) },
+      healthCheck: { path: CMS_HEALTH_CHECK_PATH, interval: Duration.seconds(30) },
     });
     apiService.attachToApplicationTargetGroup(apiTargetGroup);
     cmsService.attachToApplicationTargetGroup(cmsTargetGroup);
@@ -447,8 +504,8 @@ export class ApplicationStack extends Stack {
 
     new CfnOutput(this, 'VpcId', { value: vpc.vpcId });
     new CfnOutput(this, 'EcsClusterName', { value: ecsCluster.clusterName });
-    new CfnOutput(this, 'ApiRepositoryUri', { value: apiRepository.repositoryUri });
-    new CfnOutput(this, 'CmsRepositoryUri', { value: cmsRepository.repositoryUri });
+    new CfnOutput(this, 'ApiRepositoryUri', { value: apiRepositoryUri });
+    new CfnOutput(this, 'CmsRepositoryUri', { value: cmsRepositoryUri });
     new CfnOutput(this, 'LoadBalancerDnsName', {
       value: this.loadBalancer.loadBalancerDnsName,
     });
@@ -466,6 +523,23 @@ function createExecutionRole(scope: Construct, id: string): iam.Role {
   });
 }
 
+function createSecretReadPolicy(
+  scope: Construct,
+  id: string,
+  role: iam.Role,
+  secrets: secretsmanager.ISecret[],
+): iam.Policy {
+  return new iam.Policy(scope, id, {
+    roles: [role],
+    statements: [
+      new iam.PolicyStatement({
+        actions: ['secretsmanager:GetSecretValue'],
+        resources: secrets.map((secret) => secret.secretArn),
+      }),
+    ],
+  });
+}
+
 function configureAutoscaling(
   service: ecs.FargateService,
   id: string,
@@ -473,7 +547,7 @@ function configureAutoscaling(
 ): void {
   const scaling = service.autoScaleTaskCount({
     minCapacity: mode === 'production' ? 2 : 1,
-    maxCapacity: mode === 'production' ? 10 : 3,
+    maxCapacity: mode === 'production' ? 10 : 1,
   });
   scaling.scaleOnCpuUtilization(`${id}Cpu`, {
     targetUtilizationPercent: 70,

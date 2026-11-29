@@ -9,7 +9,9 @@
     "deploy": "./deploy.sh",
     "secrets": "./scripts/create-task-secrets.sh",
     "push-images": "./scripts/push-images.sh",
-    "migrate-images": "./scripts/migrate-images.sh"
+    "migrate-images": "./scripts/migrate-images.sh",
+    "export-database": "./scripts/export-database.sh",
+    "import-database": "./scripts/import-database.sh"
   },
   "devDependencies": {
     "@types/jest": "^29.5.14",

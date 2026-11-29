@@ -29,10 +29,14 @@ export class NetworkStack extends Stack {
       vpcName: `Oky-${props.environmentName}`,
       ipAddresses: ec2.IpAddresses.cidr(props.vpcCidr),
       maxAzs: 2,
-      natGateways: 0,
+      natGateways: props.deploymentMode === 'production' ? 2 : 1,
       subnetConfiguration: [
         { name: 'Public', subnetType: ec2.SubnetType.PUBLIC, cidrMask: 24 },
-        { name: 'Private', subnetType: ec2.SubnetType.PRIVATE_ISOLATED, cidrMask: 20 },
+        {
+          name: 'Private',
+          subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS,
+          cidrMask: 20,
+        },
       ],
     });
 
@@ -40,7 +44,7 @@ export class NetworkStack extends Stack {
       Tags.of(construct).add('Project', 'Oky');
       Tags.of(construct).add('Environment', props.environmentName);
     }
-    for (const construct of vpc.isolatedSubnets) {
+    for (const construct of vpc.privateSubnets) {
       Tags.of(construct).add('Project', 'Oky');
       Tags.of(construct).add('Environment', props.environmentName);
     }
@@ -50,6 +54,11 @@ export class NetworkStack extends Stack {
       description: 'HTTPS access to AWS interface endpoints.',
       allowAllOutbound: true,
     });
+    endpointSecurityGroup.addIngressRule(
+      ec2.Peer.ipv4(props.vpcCidr),
+      ec2.Port.tcp(443),
+      'Allow HTTPS from the VPC.',
+    );
 
     for (const service of [
       ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS,
@@ -62,8 +71,8 @@ export class NetworkStack extends Stack {
         {
           service,
           subnets: props.deploymentMode === 'development'
-            ? { subnets: [vpc.isolatedSubnets[0]] }
-            : { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
+            ? { subnets: [vpc.privateSubnets[0]] }
+            : { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
           securityGroups: [endpointSecurityGroup],
         },
       );
@@ -83,15 +92,15 @@ export class NetworkStack extends Stack {
     });
     new ssm.StringParameter(this, 'PrivateSubnetIdsParameter', {
       parameterName: '/oky/network/private-subnet-ids',
-      stringValue: cdkCommaJoin(vpc.isolatedSubnets.map((subnet) => subnet.subnetId)),
+      stringValue: cdkCommaJoin(vpc.privateSubnets.map((subnet) => subnet.subnetId)),
     });
     new ssm.StringParameter(this, 'PrivateSubnet0IdParameter', {
       parameterName: '/oky/network/private-subnet-0-id',
-      stringValue: vpc.isolatedSubnets[0].subnetId,
+      stringValue: vpc.privateSubnets[0].subnetId,
     });
     new ssm.StringParameter(this, 'PrivateSubnet1IdParameter', {
       parameterName: '/oky/network/private-subnet-1-id',
-      stringValue: vpc.isolatedSubnets[1].subnetId,
+      stringValue: vpc.privateSubnets[1].subnetId,
     });
     new ssm.StringParameter(this, 'AvailabilityZonesParameter', {
       parameterName: '/oky/network/availability-zones',
@@ -125,7 +134,7 @@ function applyVpcRemovalPolicy(vpc: ec2.Vpc, removalPolicy: RemovalPolicy): void
   if (vpcResource instanceof ec2.CfnVPC) {
     vpcResource.applyRemovalPolicy(removalPolicy);
   }
-  for (const subnet of [...vpc.publicSubnets, ...vpc.isolatedSubnets]) {
+  for (const subnet of [...vpc.publicSubnets, ...vpc.privateSubnets]) {
     const subnetResource = subnet.node.defaultChild;
     if (subnetResource instanceof ec2.CfnSubnet) {
       subnetResource.applyRemovalPolicy(removalPolicy);

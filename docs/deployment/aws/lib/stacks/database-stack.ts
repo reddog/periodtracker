@@ -13,11 +13,30 @@ import * as ssm from 'aws-cdk-lib/aws-ssm';
 import { Construct } from 'constructs';
 import { DeploymentMode, TASK_SECRET_NAMES } from '../config';
 
+function resolveAuroraPostgresEngineVersion(
+  version: string,
+): rds.AuroraPostgresEngineVersion {
+  if (!/^\d+\.\d+$/.test(version)) {
+    throw new Error(`Invalid PostgreSQL version "${version}". Use a value such as "17.9".`);
+  }
+
+  switch (version) {
+    case '16.11':
+      return rds.AuroraPostgresEngineVersion.VER_16_11;
+    case '17.9':
+      return rds.AuroraPostgresEngineVersion.VER_17_9;
+  }
+
+  const majorVersion = version.split('.')[0];
+  return rds.AuroraPostgresEngineVersion.of(version, majorVersion);
+}
+
 export interface DatabaseStackProps extends StackProps {
   readonly deploymentMode: DeploymentMode;
   readonly environmentName: string;
   readonly availabilityZoneCount: 1 | 2;
   readonly vpcCidr: string;
+  readonly postgresVersion?: string;
   readonly minCapacity: number;
   readonly maxCapacity: number;
   readonly autoPauseDurationSeconds: number;
@@ -27,6 +46,8 @@ export interface DatabaseStackProps extends StackProps {
 export class DatabaseStack extends Stack {
   constructor(scope: Construct, id: string, props: DatabaseStackProps) {
     super(scope, id, props);
+    const postgresVersion = props.postgresVersion?.trim() || '17.9';
+    const postgresEngineVersion = resolveAuroraPostgresEngineVersion(postgresVersion);
 
     const vpcId = ssm.StringParameter.valueForStringParameter(this, '/oky/network/vpc-id');
     const privateSubnet0Id = ssm.StringParameter.valueForStringParameter(
@@ -56,9 +77,9 @@ export class DatabaseStack extends Stack {
       vpcId,
       vpcCidrBlock: props.vpcCidr,
       availabilityZones,
-      isolatedSubnetIds: privateSubnetIds,
+      privateSubnetIds,
     });
-    for (const subnet of vpc.isolatedSubnets) {
+    for (const subnet of vpc.privateSubnets) {
       Annotations.of(subnet).acknowledgeWarning(
         '@aws-cdk/aws-ec2:noSubnetRouteTableId',
       );
@@ -90,7 +111,7 @@ export class DatabaseStack extends Stack {
 
     const database = new rds.DatabaseCluster(this, 'Database', {
       engine: rds.DatabaseClusterEngine.auroraPostgres({
-        version: rds.AuroraPostgresEngineVersion.VER_16_11,
+        version: postgresEngineVersion,
       }),
       credentials: rds.Credentials.fromGeneratedSecret('clusteradmin', {
         secretName: TASK_SECRET_NAMES.databaseCredentials,
@@ -104,7 +125,7 @@ export class DatabaseStack extends Stack {
       }),
       readers,
       vpc,
-      vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
+      vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
       securityGroups: [databaseSecurityGroup],
       serverlessV2MinCapacity: props.minCapacity,
       serverlessV2MaxCapacity: props.maxCapacity,
@@ -136,6 +157,10 @@ export class DatabaseStack extends Stack {
     new ssm.StringParameter(this, 'DatabaseCredentialsSecretArnParameter', {
       parameterName: '/oky/database/credentials-secret-arn',
       stringValue: database.secret!.secretArn,
+    });
+    new ssm.StringParameter(this, 'DatabaseStorageKeyArnParameter', {
+      parameterName: '/oky/database/storage-key-arn',
+      stringValue: databaseStorageKey.keyArn,
     });
     new ssm.StringParameter(this, 'DatabaseSecurityGroupIdParameter', {
       parameterName: '/oky/database/security-group-id',
