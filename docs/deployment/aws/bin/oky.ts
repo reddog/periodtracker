@@ -14,7 +14,6 @@ import {
   CMS_HEALTH_CHECK_PATH,
 } from '../lib/config';
 import { ApplicationStack } from '../lib/stacks/application-stack';
-import { CertificateStack } from '../lib/stacks/certificate-stack';
 import { CloudFrontStack } from '../lib/stacks/cloudfront-stack';
 import { DatabaseStack } from '../lib/stacks/database-stack';
 import { NetworkStack } from '../lib/stacks/network-stack';
@@ -40,11 +39,11 @@ const cloudFrontEnabled = process.env.CLOUDFRONT_ENABLED === 'true';
 const cloudFrontPrefixListId = process.env.CLOUDFRONT_PREFIX_LIST_ID || '';
 const postgresVersion = process.env.POSTGRES_VERSION || '17.9';
 const component = process.env.CDK_COMPONENT || 'all';
-const pgSslMode = process.env.PGSSLMODE || PGSSLMODE;
-const apiNodeOptions = process.env.API_NODE_OPTIONS || API_NODE_OPTIONS;
-const cmsNodeOptions = process.env.CMS_NODE_OPTIONS || CMS_NODE_OPTIONS;
-const apiHealthCheckPath = process.env.API_HEALTH_CHECK_PATH || API_HEALTH_CHECK_PATH;
-const cmsHealthCheckPath = process.env.CMS_HEALTH_CHECK_PATH || CMS_HEALTH_CHECK_PATH;
+const pgSslMode = process.env.PGSSLMODE ?? PGSSLMODE;
+const apiNodeOptions = process.env.API_NODE_OPTIONS ?? API_NODE_OPTIONS;
+const cmsNodeOptions = process.env.CMS_NODE_OPTIONS ?? CMS_NODE_OPTIONS;
+const apiHealthCheckPath = process.env.API_HEALTH_CHECK_PATH ?? API_HEALTH_CHECK_PATH;
+const cmsHealthCheckPath = process.env.CMS_HEALTH_CHECK_PATH ?? CMS_HEALTH_CHECK_PATH;
 
 const env = { account, region };
 
@@ -77,28 +76,6 @@ if (component === 'all' || component === 'database') {
     backupRetentionDays: Number(process.env.DATABASE_BACKUP_RETENTION_DAYS
       || (deploymentMode === 'production' ? 35 : 7)),
     postgresVersion,
-  });
-}
-
-if ((component === 'all' || component === 'certificate')
-  && process.env.REGIONAL_CERTIFICATE_REQUEST === 'true') {
-  new CertificateStack(app, 'OkyRegionalCertificate', {
-    env,
-    apiDomainName,
-    cmsDomainName,
-    deploymentMode,
-    parameterName: '/oky/certificate/regional-arn',
-  });
-}
-
-if ((component === 'all' || component === 'certificate')
-  && process.env.CLOUDFRONT_CERTIFICATE_REQUEST === 'true') {
-  new CertificateStack(app, 'OkyCloudFrontCertificate', {
-    env: { account, region: 'us-east-1' },
-    apiDomainName,
-    cmsDomainName,
-    deploymentMode,
-    parameterName: '/oky/certificate/cloudfront-arn',
   });
 }
 

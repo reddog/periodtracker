@@ -10,12 +10,13 @@ Deploy in this order:
 1. `OkyNetwork`
 2. `OkyEcr`
 3. `OkyDatabase`
-4. `OkyRegionalCertificate` or `OkyCloudFrontCertificate`, when HTTPS is enabled
-5. Task Secrets bootstrap
-6. Existing database migration, when applicable
-7. Container image push
-8. `OkyApplication`
-9. `OkyCloudFront`, when CloudFront is enabled
+4. Task Secrets bootstrap
+5. Existing database migration, when applicable
+6. Container image push
+7. `OkyApplication` without HTTPS, to publish domain names and application resources
+8. ACM certificate helper, when HTTPS is enabled
+9. `OkyApplication` again with certificate parameters, when HTTPS is enabled
+10. `OkyCloudFront`, when CloudFront is enabled
 
 The stacks communicate through SSM parameters under `/oky/*`; they do not share CloudFormation outputs.
 
@@ -26,8 +27,8 @@ The stacks communicate through SSM parameters under `/oky/*`; they do not share 
 - Production VPC: `10.20.0.0/16`
 - Development workload AZ count: 1
 - Production workload AZ count: 2
-- API domain: `api.okyapp.info`
-- CMS domain: `cms.okyapp.info`
+- Development API domain: `api-dev.okyapp.info`
+- Development CMS domain: `cms-dev.okyapp.info`
 - Database: Aurora PostgreSQL Serverless v2 with auto-pause
 - Deployment environment: `development`
 - Deployment mode: `development`
@@ -65,6 +66,18 @@ The profile may identify a management account. `--deploy-account-id` identifies 
   --deployment-environment production \
   --deployment-mode production \
   --region eu-west-2
+```
+
+Application container settings can be overridden at deployment time:
+
+```bash
+./deploy.sh \
+  --component application \
+  --pg-ssl-mode no-verify \
+  --api-node-options "--max-old-space-size=1024" \
+  --cms-node-options "--max-old-space-size=768" \
+  --api-health-check-path / \
+  --cms-health-check-path /health/live
 ```
 
 The script verifies the assumed account identity before running CDK.
@@ -472,26 +485,34 @@ changes are not lost between the logical dump and the cutover.
 
 ## HTTPS certificates
 
-The regional certificate request creates `AWS::CertificateManager::Certificate` for DNS validation.
-The external domain DNS provider must create the returned ACM validation CNAME records.
-The certificate stack does not own or update third-party DNS.
+Regional and CloudFront certificates are created outside CDK with
+`create-certificate.sh`. This avoids leaving a CloudFormation certificate
+resource stalled while DNS validation CNAME records are added by the external
+DNS provider.
 
 ```bash
-./deploy.sh \
+./scripts/create-certificate.sh \
   --profile management-profile \
   --deploy-account-id 123456789012 \
-  --component certificate \
-  --regional-certificate-request
+  --type regional
 ```
 
-To enable the ALB HTTPS listener, obtain the issued ARN and pass it:
+The script reads the API and CMS domains only from `/oky/config/*` SSM
+parameters created by `OkyApplication`. Deploy that stack before requesting a
+certificate. The script retries briefly for the DNS validation CNAME records,
+prints them once available, and publishes `/oky/certificate/regional-arn`.
+It does not wait for ACM issuance by default because DNS records may be added
+later. Use `--wait` to poll until the certificate is issued. Domain names
+cannot be supplied on the command line.
+
+After ACM issues the certificate, the application deployment reads the regional
+ARN from SSM automatically:
 
 ```bash
 ./deploy.sh \
   --profile management-profile \
   --deploy-account-id 123456789012 \
-  --component application \
-  --regional-certificate-arn arn:aws:acm:eu-west-2:123456789012:certificate/example
+  --component application
 ```
 
 ## CloudFront
@@ -499,11 +520,10 @@ To enable the ALB HTTPS listener, obtain the issued ARN and pass it:
 CloudFront certificates must be in `us-east-1`. Request it separately before the distribution:
 
 ```bash
-./deploy.sh \
+./scripts/create-certificate.sh \
   --profile management-profile \
   --deploy-account-id 123456789012 \
-  --component certificate \
-  --cloudfront-certificate-request
+  --type cloudfront
 ```
 
 Deploy CloudFront with the issued certificate and the account's CloudFront managed prefix list:
@@ -514,7 +534,6 @@ Deploy CloudFront with the issued certificate and the account's CloudFront manag
   --deploy-account-id 123456789012 \
   --component cloudfront \
   --cloudfront \
-  --cloudfront-certificate-arn arn:aws:acm:us-east-1:123456789012:certificate/example \
   --cloudfront-prefix-list-id pl-xxxxxxxx
 ```
 

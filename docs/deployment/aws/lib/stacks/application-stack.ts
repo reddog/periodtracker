@@ -19,8 +19,13 @@ import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
 import { Construct } from 'constructs';
 import {
+  API_HEALTH_CHECK_PATH,
+  API_NODE_OPTIONS,
+  CMS_HEALTH_CHECK_PATH,
+  CMS_NODE_OPTIONS,
   DEFAULT_IMAGE_TAG,
   DeploymentMode,
+  PGSSLMODE,
   TASK_SECRET_ARN_PARAMETERS,
 } from '../config';
 
@@ -34,11 +39,11 @@ export interface ApplicationStackProps extends StackProps {
   readonly vpcCidr: string;
   readonly regionalCertificateArn?: string;
   readonly cloudFrontEnabled?: boolean;
-  readonly pgSslMode: string;
-  readonly apiNodeOptions: string;
-  readonly cmsNodeOptions: string;
-  readonly apiHealthCheckPath: string;
-  readonly cmsHealthCheckPath: string;
+  readonly pgSslMode?: string;
+  readonly apiNodeOptions?: string;
+  readonly cmsNodeOptions?: string;
+  readonly apiHealthCheckPath?: string;
+  readonly cmsHealthCheckPath?: string;
 }
 
 export class ApplicationStack extends Stack {
@@ -121,15 +126,15 @@ export class ApplicationStack extends Stack {
       this,
       '/oky/ecr/cms-repository-uri',
     );
-    const apiDomainName = new CfnParameter(this, 'ApiServiceDomainName', {
-      type: 'String',
-      default: props.apiDomainName,
-      description: 'Domain name for the API service.',
+    const apiDomainName = props.apiDomainName;
+    const cmsDomainName = props.cmsDomainName;
+    new ssm.StringParameter(this, 'ApiDomainNameParameter', {
+      parameterName: '/oky/config/api-domain-name',
+      stringValue: apiDomainName,
     });
-    const cmsDomainName = new CfnParameter(this, 'CmsServiceDomainName', {
-      type: 'String',
-      default: props.cmsDomainName,
-      description: 'Domain name for the CMS service.',
+    new ssm.StringParameter(this, 'CmsDomainNameParameter', {
+      parameterName: '/oky/config/cms-domain-name',
+      stringValue: cmsDomainName,
     });
     const apiDesiredCount = new CfnParameter(this, 'ApiServiceDesiredCount', {
       type: 'Number',
@@ -179,16 +184,8 @@ export class ApplicationStack extends Stack {
       type: 'String',
       default: props.deploymentMode === 'production' ? 'production' : 'development',
     });
-    const apiImageTag = new CfnParameter(this, 'ApiImageTag', {
-      type: 'String',
-      default: props.apiImageTag || DEFAULT_IMAGE_TAG,
-      description: 'Tag of the API image in the deployment ECR repository.',
-    });
-    const cmsImageTag = new CfnParameter(this, 'CmsImageTag', {
-      type: 'String',
-      default: props.cmsImageTag || DEFAULT_IMAGE_TAG,
-      description: 'Tag of the CMS image in the deployment ECR repository.',
-    });
+    const apiImageTag = props.apiImageTag || DEFAULT_IMAGE_TAG;
+    const cmsImageTag = props.cmsImageTag || DEFAULT_IMAGE_TAG;
 
     const logRetention = props.deploymentMode === 'production'
       ? logs.RetentionDays.ONE_YEAR
@@ -318,15 +315,15 @@ export class ApplicationStack extends Stack {
     apiTask.node.addDependency(apiSecretAccessPolicy);
     const apiContainer = apiTask.addContainer('ApiContainer', {
       image: ecs.ContainerImage.fromRegistry(
-        `${apiRepositoryUri}:${apiImageTag.valueAsString}`,
+        `${apiRepositoryUri}:${apiImageTag}`,
       ),
       logging: ecs.LogDrivers.awsLogs({ logGroup: apiLogGroup, streamPrefix: 'api' }),
       environment: {
         NODE_ENV: nodeEnv.valueAsString,
-        NODE_OPTIONS: props.apiNodeOptions,
+        NODE_OPTIONS: props.apiNodeOptions ?? API_NODE_OPTIONS,
         DELETE_ACCOUNT_URL: deleteAccountUrl.valueAsString,
         API_PORT: '3000',
-        PGSSLMODE: props.pgSslMode,
+        PGSSLMODE: props.pgSslMode ?? PGSSLMODE,
         DATABASE_TYPE: 'postgres',
         DATABASE_SYNCHRONIZE: 'false',
         DATABASE_LOGGING: 'true',
@@ -357,13 +354,13 @@ export class ApplicationStack extends Stack {
     cmsTask.node.addDependency(cmsSecretAccessPolicy);
     const cmsContainer = cmsTask.addContainer('CmsContainer', {
       image: ecs.ContainerImage.fromRegistry(
-        `${cmsRepositoryUri}:${cmsImageTag.valueAsString}`,
+        `${cmsRepositoryUri}:${cmsImageTag}`,
       ),
       logging: ecs.LogDrivers.awsLogs({ logGroup: cmsLogGroup, streamPrefix: 'cms' }),
       environment: {
         NODE_ENV: nodeEnv.valueAsString,
-        NODE_OPTIONS: props.cmsNodeOptions,
-        PGSSLMODE: props.pgSslMode,
+        NODE_OPTIONS: props.cmsNodeOptions ?? CMS_NODE_OPTIONS,
+        PGSSLMODE: props.pgSslMode ?? PGSSLMODE,
         DATABASE_TYPE: 'postgres',
         DATABASE_SYNCHRONIZE: 'false',
         DATABASE_LOGGING: 'false',
@@ -417,14 +414,20 @@ export class ApplicationStack extends Stack {
       port: 3000,
       protocol: elbv2.ApplicationProtocol.HTTP,
       targetType: elbv2.TargetType.IP,
-      healthCheck: { path: props.apiHealthCheckPath, interval: Duration.seconds(30) },
+      healthCheck: {
+        path: props.apiHealthCheckPath ?? API_HEALTH_CHECK_PATH,
+        interval: Duration.seconds(30),
+      },
     });
     const cmsTargetGroup = new elbv2.ApplicationTargetGroup(this, 'CmsTargetGroup', {
       vpc,
       port: 5000,
       protocol: elbv2.ApplicationProtocol.HTTP,
       targetType: elbv2.TargetType.IP,
-      healthCheck: { path: props.cmsHealthCheckPath, interval: Duration.seconds(30) },
+      healthCheck: {
+        path: props.cmsHealthCheckPath ?? CMS_HEALTH_CHECK_PATH,
+        interval: Duration.seconds(30),
+      },
     });
     apiService.attachToApplicationTargetGroup(apiTargetGroup);
     cmsService.attachToApplicationTargetGroup(cmsTargetGroup);
@@ -467,12 +470,12 @@ export class ApplicationStack extends Stack {
       });
       httpsListener.addAction('ApiRule', {
         priority: 1,
-        conditions: [elbv2.ListenerCondition.hostHeaders([apiDomainName.valueAsString])],
+        conditions: [elbv2.ListenerCondition.hostHeaders([apiDomainName])],
         action: elbv2.ListenerAction.forward([apiTargetGroup]),
       });
       httpsListener.addAction('CmsRule', {
         priority: 2,
-        conditions: [elbv2.ListenerCondition.hostHeaders([cmsDomainName.valueAsString])],
+        conditions: [elbv2.ListenerCondition.hostHeaders([cmsDomainName])],
         action: elbv2.ListenerAction.forward([cmsTargetGroup]),
       });
       httpListener.node.addDependency(httpsListener);
@@ -483,12 +486,12 @@ export class ApplicationStack extends Stack {
       });
       httpListener.addAction('ApiRule', {
         priority: 1,
-        conditions: [elbv2.ListenerCondition.hostHeaders([apiDomainName.valueAsString])],
+        conditions: [elbv2.ListenerCondition.hostHeaders([apiDomainName])],
         action: elbv2.ListenerAction.forward([apiTargetGroup]),
       });
       httpListener.addAction('CmsRule', {
         priority: 2,
-        conditions: [elbv2.ListenerCondition.hostHeaders([cmsDomainName.valueAsString])],
+        conditions: [elbv2.ListenerCondition.hostHeaders([cmsDomainName])],
         action: elbv2.ListenerAction.forward([cmsTargetGroup]),
       });
     }

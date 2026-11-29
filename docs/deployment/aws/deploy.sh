@@ -2,26 +2,42 @@
 
 set -euo pipefail
 
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+cd "$SCRIPT_DIR"
+
 PROFILE=""
 DEPLOY_ACCOUNT_ID=""
 DEPLOY_ROLE_ARN=""
 DEPLOY_ROLE_NAME="OrganizationAccountAccessRole"
-REGION="eu-west-2"
+REGION=""
+REGION_OVERRIDE=false
 DEPLOYMENT_ENVIRONMENT="development"
 DEPLOYMENT_MODE="development"
 VPC_CIDR=""
-API_SERVICE_DOMAIN="api.okyapp.info"
-CMS_SERVICE_DOMAIN="cms.okyapp.info"
-API_IMAGE_TAG="latest"
-CMS_IMAGE_TAG="latest"
+API_SERVICE_DOMAIN=""
+CMS_SERVICE_DOMAIN=""
+API_SERVICE_DOMAIN_OVERRIDE=false
+CMS_SERVICE_DOMAIN_OVERRIDE=false
+API_IMAGE_TAG=""
+CMS_IMAGE_TAG=""
+API_IMAGE_TAG_OVERRIDE=false
+CMS_IMAGE_TAG_OVERRIDE=false
 COMPONENT="all"
-REGIONAL_CERTIFICATE_REQUEST="false"
 REGIONAL_CERTIFICATE_ARN=""
-CLOUDFRONT_CERTIFICATE_REQUEST="false"
 CLOUDFRONT_CERTIFICATE_ARN=""
 CLOUDFRONT_ENABLED="false"
 CLOUDFRONT_PREFIX_LIST_ID=""
 POSTGRES_VERSION="17.9"
+PGSSLMODE=""
+API_NODE_OPTIONS=""
+CMS_NODE_OPTIONS=""
+API_HEALTH_CHECK_PATH=""
+CMS_HEALTH_CHECK_PATH=""
+PGSSLMODE_OVERRIDE=false
+API_NODE_OPTIONS_OVERRIDE=false
+CMS_NODE_OPTIONS_OVERRIDE=false
+API_HEALTH_CHECK_PATH_OVERRIDE=false
+CMS_HEALTH_CHECK_PATH_OVERRIDE=false
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -29,25 +45,32 @@ while [ $# -gt 0 ]; do
     --deploy-account-id) DEPLOY_ACCOUNT_ID="${2:?--deploy-account-id requires a value}"; shift 2 ;;
     --deploy-role-arn) DEPLOY_ROLE_ARN="${2:?--deploy-role-arn requires a value}"; shift 2 ;;
     --deploy-role-name) DEPLOY_ROLE_NAME="${2:?--deploy-role-name requires a value}"; shift 2 ;;
-    --region) REGION="${2:?--region requires a value}"; shift 2 ;;
+    --region) REGION="${2:?--region requires a value}"; REGION_OVERRIDE=true; shift 2 ;;
     --deployment-environment) DEPLOYMENT_ENVIRONMENT="${2:?--deployment-environment requires a value}"; shift 2 ;;
     --deployment-mode) DEPLOYMENT_MODE="${2:?--deployment-mode requires a value}"; shift 2 ;;
     --vpc-cidr) VPC_CIDR="${2:?--vpc-cidr requires a value}"; shift 2 ;;
-    --api-service-domain) API_SERVICE_DOMAIN="${2:?--api-service-domain requires a value}"; shift 2 ;;
-    --cms-service-domain) CMS_SERVICE_DOMAIN="${2:?--cms-service-domain requires a value}"; shift 2 ;;
-    --api-image-tag) API_IMAGE_TAG="${2:?--api-image-tag requires a value}"; shift 2 ;;
-    --cms-image-tag) CMS_IMAGE_TAG="${2:?--cms-image-tag requires a value}"; shift 2 ;;
+    --api-service-domain) API_SERVICE_DOMAIN="${2:?--api-service-domain requires a value}"; API_SERVICE_DOMAIN_OVERRIDE=true; shift 2 ;;
+    --cms-service-domain) CMS_SERVICE_DOMAIN="${2:?--cms-service-domain requires a value}"; CMS_SERVICE_DOMAIN_OVERRIDE=true; shift 2 ;;
+    --api-image-tag) API_IMAGE_TAG="${2:?--api-image-tag requires a value}"; API_IMAGE_TAG_OVERRIDE=true; shift 2 ;;
+    --cms-image-tag) CMS_IMAGE_TAG="${2:?--cms-image-tag requires a value}"; CMS_IMAGE_TAG_OVERRIDE=true; shift 2 ;;
     --component) COMPONENT="${2:?--component requires a value}"; shift 2 ;;
-    --regional-certificate-request) REGIONAL_CERTIFICATE_REQUEST="true"; shift ;;
     --regional-certificate-arn) REGIONAL_CERTIFICATE_ARN="${2:?--regional-certificate-arn requires a value}"; shift 2 ;;
-    --cloudfront-certificate-request) CLOUDFRONT_CERTIFICATE_REQUEST="true"; shift ;;
     --cloudfront-certificate-arn) CLOUDFRONT_CERTIFICATE_ARN="${2:?--cloudfront-certificate-arn requires a value}"; shift 2 ;;
     --cloudfront) CLOUDFRONT_ENABLED="true"; shift ;;
     --cloudfront-prefix-list-id) CLOUDFRONT_PREFIX_LIST_ID="${2:?--cloudfront-prefix-list-id requires a value}"; shift 2 ;;
     --postgres-version) POSTGRES_VERSION="${2:?--postgres-version requires a value}"; shift 2 ;;
+    --pg-ssl-mode) PGSSLMODE="${2:?--pg-ssl-mode requires a value}"; PGSSLMODE_OVERRIDE=true; shift 2 ;;
+    --api-node-options) API_NODE_OPTIONS="${2:?--api-node-options requires a value}"; API_NODE_OPTIONS_OVERRIDE=true; shift 2 ;;
+    --cms-node-options) CMS_NODE_OPTIONS="${2:?--cms-node-options requires a value}"; CMS_NODE_OPTIONS_OVERRIDE=true; shift 2 ;;
+    --api-health-check-path) API_HEALTH_CHECK_PATH="${2:?--api-health-check-path requires a value}"; API_HEALTH_CHECK_PATH_OVERRIDE=true; shift 2 ;;
+    --cms-health-check-path) CMS_HEALTH_CHECK_PATH="${2:?--cms-health-check-path requires a value}"; CMS_HEALTH_CHECK_PATH_OVERRIDE=true; shift 2 ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
 done
+
+if [ "$REGION_OVERRIDE" != "true" ]; then
+  REGION=$(npx ts-node -e "console.log(require('./lib/config').DEFAULT_REGION)")
+fi
 
 if [ -z "$VPC_CIDR" ]; then
   if [ "$DEPLOYMENT_MODE" = "production" ]; then
@@ -103,45 +126,55 @@ if [ "$TARGET_ACCOUNT_ID" != "$DEPLOY_ACCOUNT_ID" ]; then
   exit 1
 fi
 
+if [ -z "$REGIONAL_CERTIFICATE_ARN" ]; then
+  REGIONAL_CERTIFICATE_ARN=$(aws ssm get-parameter \
+    --name "/oky/certificate/regional-arn" \
+    --query Parameter.Value \
+    --output text \
+    --region "$REGION" "${PROFILE_ARGS[@]}" 2>/dev/null || true)
+  if [ "$REGIONAL_CERTIFICATE_ARN" = "None" ]; then
+    REGIONAL_CERTIFICATE_ARN=""
+  fi
+fi
+
+if [ -z "$CLOUDFRONT_CERTIFICATE_ARN" ]; then
+  CLOUDFRONT_CERTIFICATE_ARN=$(aws ssm get-parameter \
+    --name "/oky/certificate/cloudfront-arn" \
+    --query Parameter.Value \
+    --output text \
+    --region "$REGION" "${PROFILE_ARGS[@]}" 2>/dev/null || true)
+  if [ "$CLOUDFRONT_CERTIFICATE_ARN" = "None" ]; then
+    CLOUDFRONT_CERTIFICATE_ARN=""
+  fi
+fi
+
 export CDK_DEFAULT_ACCOUNT="$TARGET_ACCOUNT_ID"
 export CDK_DEFAULT_REGION="$REGION"
 export DEPLOYMENT_ENVIRONMENT
 export DEPLOYMENT_MODE
 export VPC_CIDR
-export API_SERVICE_DOMAIN
-export CMS_SERVICE_DOMAIN
-export API_IMAGE_TAG
-export CMS_IMAGE_TAG
-export REGIONAL_CERTIFICATE_REQUEST
+if [ "$API_SERVICE_DOMAIN_OVERRIDE" = "true" ]; then export API_SERVICE_DOMAIN; fi
+if [ "$CMS_SERVICE_DOMAIN_OVERRIDE" = "true" ]; then export CMS_SERVICE_DOMAIN; fi
+if [ "$API_IMAGE_TAG_OVERRIDE" = "true" ]; then export API_IMAGE_TAG; fi
+if [ "$CMS_IMAGE_TAG_OVERRIDE" = "true" ]; then export CMS_IMAGE_TAG; fi
 export REGIONAL_CERTIFICATE_ARN
-export CLOUDFRONT_CERTIFICATE_REQUEST
 export CLOUDFRONT_CERTIFICATE_ARN
 export CLOUDFRONT_ENABLED
 export CLOUDFRONT_PREFIX_LIST_ID
 export POSTGRES_VERSION
+if [ "$PGSSLMODE_OVERRIDE" = "true" ]; then export PGSSLMODE; fi
+if [ "$API_NODE_OPTIONS_OVERRIDE" = "true" ]; then export API_NODE_OPTIONS; fi
+if [ "$CMS_NODE_OPTIONS_OVERRIDE" = "true" ]; then export CMS_NODE_OPTIONS; fi
+if [ "$API_HEALTH_CHECK_PATH_OVERRIDE" = "true" ]; then export API_HEALTH_CHECK_PATH; fi
+if [ "$CMS_HEALTH_CHECK_PATH_OVERRIDE" = "true" ]; then export CMS_HEALTH_CHECK_PATH; fi
 
 cdk_args=(--tags "Project=Oky" --tags "Environment=$DEPLOYMENT_ENVIRONMENT" --require-approval any-change "${PROFILE_ARGS[@]}")
-application_cdk_args=(
-  "${cdk_args[@]}"
-  --parameters
-  "OkyApplication:ApiImageTag=$API_IMAGE_TAG"
-  "OkyApplication:CmsImageTag=$CMS_IMAGE_TAG"
-)
+application_cdk_args=("${cdk_args[@]}")
 
 case "$COMPONENT" in
   network) export CDK_COMPONENT=network; npx cdk deploy OkyNetwork "${cdk_args[@]}" ;;
   ecr) export CDK_COMPONENT=ecr; npx cdk deploy OkyEcr "${cdk_args[@]}" ;;
   database) export CDK_COMPONENT=database; npx cdk deploy OkyDatabase "${cdk_args[@]}" ;;
-  certificate)
-    if [ "$REGIONAL_CERTIFICATE_REQUEST" = "true" ]; then
-      export CDK_COMPONENT=certificate
-      npx cdk deploy OkyRegionalCertificate "${cdk_args[@]}"
-    fi
-    if [ "$CLOUDFRONT_CERTIFICATE_REQUEST" = "true" ]; then
-      export CDK_COMPONENT=certificate
-      npx cdk deploy OkyCloudFrontCertificate "${cdk_args[@]}"
-    fi
-    ;;
   application) export CDK_COMPONENT=application; npx cdk deploy OkyApplication "${application_cdk_args[@]}" ;;
   cloudfront) export CDK_COMPONENT=cloudfront; npx cdk deploy OkyCloudFront "${cdk_args[@]}" ;;
   all)
@@ -151,14 +184,6 @@ case "$COMPONENT" in
     npx cdk deploy OkyEcr "${cdk_args[@]}"
     export CDK_COMPONENT=database
     npx cdk deploy OkyDatabase "${cdk_args[@]}"
-    if [ "$REGIONAL_CERTIFICATE_REQUEST" = "true" ]; then
-      export CDK_COMPONENT=certificate
-      npx cdk deploy OkyRegionalCertificate "${cdk_args[@]}"
-    fi
-    if [ "$CLOUDFRONT_CERTIFICATE_REQUEST" = "true" ]; then
-      export CDK_COMPONENT=certificate
-      npx cdk deploy OkyCloudFrontCertificate "${cdk_args[@]}"
-    fi
     export CDK_COMPONENT=application
     npx cdk deploy OkyApplication "${application_cdk_args[@]}"
     if [ "$CLOUDFRONT_ENABLED" = "true" ]; then

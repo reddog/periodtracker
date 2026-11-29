@@ -16,8 +16,8 @@ export interface DeploymentConfig {
 
 export const DEVELOPMENT_VPC_CIDR = '10.10.0.0/16';
 export const DEFAULT_REGION = 'eu-west-2';
-export const DEFAULT_API_DOMAIN = 'api.okyapp.info';
-export const DEFAULT_CMS_DOMAIN = 'cms.okyapp.info';
+export const DEFAULT_API_DOMAIN = 'api-dev.okyapp.info';
+export const DEFAULT_CMS_DOMAIN = 'cms-dev.okyapp.info';
 export const DEFAULT_IMAGE_TAG = 'latest';
 export const PGSSLMODE = 'no-verify';
 export const API_NODE_OPTIONS = '';

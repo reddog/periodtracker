@@ -7,6 +7,7 @@
     "test": "jest",
     "cdk": "cdk",
     "deploy": "./deploy.sh",
+    "certificate": "./scripts/create-certificate.sh",
     "secrets": "./scripts/create-task-secrets.sh",
     "push-images": "./scripts/push-images.sh",
     "migrate-images": "./scripts/migrate-images.sh",

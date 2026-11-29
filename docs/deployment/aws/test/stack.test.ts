@@ -1,7 +1,6 @@
 import * as cdk from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
 import { ApplicationStack } from '../lib/stacks/application-stack';
-import { CertificateStack } from '../lib/stacks/certificate-stack';
 import { DatabaseStack } from '../lib/stacks/database-stack';
 import { NetworkStack } from '../lib/stacks/network-stack';
 import { RepositoryStack } from '../lib/stacks/repository-stack';
@@ -101,22 +100,6 @@ describe('Oky CDK stacks', () => {
     template.resourceCountIs('AWS::ECR::Repository', 2);
   });
 
-  test('certificate stack requests DNS validation certificates', () => {
-    const app = new cdk.App();
-    const stack = new CertificateStack(app, 'TestCertificate', {
-      env,
-      apiDomainName: 'api.example.com',
-      cmsDomainName: 'cms.example.com',
-      deploymentMode: 'development',
-    });
-    const template = Template.fromStack(stack);
-
-    template.hasResourceProperties('AWS::CertificateManager::Certificate', {
-      DomainName: 'api.example.com',
-      ValidationMethod: 'DNS',
-    });
-  });
-
   test('application stack defaults API and CMS images to the latest tag', () => {
     const app = new cdk.App();
     const stack = new ApplicationStack(app, 'TestApplicationDefaults', {
@@ -129,8 +112,10 @@ describe('Oky CDK stacks', () => {
     });
     const template = Template.fromStack(stack);
 
-    template.hasParameter('ApiImageTag', { Default: 'latest' });
-    template.hasParameter('CmsImageTag', { Default: 'latest' });
+    const taskDefinitions = JSON.stringify(
+      template.findResources('AWS::ECS::TaskDefinition'),
+    );
+    expect(taskDefinitions).toContain('latest');
   });
 
   test('application stack spans the ALB across two AZs but keeps development tasks in one', () => {
@@ -185,14 +170,12 @@ describe('Oky CDK stacks', () => {
       template.findResources('AWS::ECS::TaskDefinition'),
     );
 
-    template.hasParameter('ApiImageTag', { Default: 'api-release-1' });
-    template.hasParameter('CmsImageTag', { Default: 'cms-release-2' });
-    expect(taskDefinitions).toContain('"Ref":"ApiImageTag"');
-    expect(taskDefinitions).toContain('"Ref":"CmsImageTag"');
+    expect(taskDefinitions).toContain('api-release-1');
+    expect(taskDefinitions).toContain('cms-release-2');
 
-    for (const [family, repositoryParameterName, tagParameterName] of [
-      ['oky-ecs-api-task', 'okyecrapirepositoryuri', 'ApiImageTag'],
-      ['oky-ecs-cms-task', 'okyecrcmsrepositoryuri', 'CmsImageTag'],
+    for (const [family, repositoryParameterName, imageTag] of [
+      ['oky-ecs-api-task', 'okyecrapirepositoryuri', 'api-release-1'],
+      ['oky-ecs-cms-task', 'okyecrcmsrepositoryuri', 'cms-release-2'],
     ]) {
       const taskDefinition = Object.values(
         template.findResources('AWS::ECS::TaskDefinition'),
@@ -212,8 +195,7 @@ describe('Oky CDK stacks', () => {
         expect.objectContaining({
           Ref: expect.stringContaining(repositoryParameterName),
         }),
-        ':',
-        { Ref: tagParameterName },
+        `:${imageTag}`,
       ]);
     }
   });
