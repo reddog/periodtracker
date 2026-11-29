@@ -7,6 +7,11 @@ import {
   DEFAULT_IMAGE_TAG,
   DEFAULT_REGION,
   DeploymentMode,
+  PGSSLMODE,
+  API_NODE_OPTIONS,
+  CMS_NODE_OPTIONS,
+  API_HEALTH_CHECK_PATH,
+  CMS_HEALTH_CHECK_PATH,
 } from '../lib/config';
 import { ApplicationStack } from '../lib/stacks/application-stack';
 import { CertificateStack } from '../lib/stacks/certificate-stack';
@@ -35,6 +40,11 @@ const cloudFrontEnabled = process.env.CLOUDFRONT_ENABLED === 'true';
 const cloudFrontPrefixListId = process.env.CLOUDFRONT_PREFIX_LIST_ID || '';
 const postgresVersion = process.env.POSTGRES_VERSION || '17.9';
 const component = process.env.CDK_COMPONENT || 'all';
+const pgSslMode = process.env.PGSSLMODE || PGSSLMODE;
+const apiNodeOptions = process.env.API_NODE_OPTIONS || API_NODE_OPTIONS;
+const cmsNodeOptions = process.env.CMS_NODE_OPTIONS || CMS_NODE_OPTIONS;
+const apiHealthCheckPath = process.env.API_HEALTH_CHECK_PATH || API_HEALTH_CHECK_PATH;
+const cmsHealthCheckPath = process.env.CMS_HEALTH_CHECK_PATH || CMS_HEALTH_CHECK_PATH;
 
 const env = { account, region };
 
@@ -104,6 +114,11 @@ if (component === 'all' || component === 'application') {
     vpcCidr,
     regionalCertificateArn,
     cloudFrontEnabled,
+    pgSslMode,
+    apiNodeOptions,
+    cmsNodeOptions,
+    apiHealthCheckPath,
+    cmsHealthCheckPath,
   });
 }
 

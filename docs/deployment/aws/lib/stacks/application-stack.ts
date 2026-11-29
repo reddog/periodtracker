@@ -19,13 +19,8 @@ import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
 import { Construct } from 'constructs';
 import {
-  API_HEALTH_CHECK_PATH,
-  API_NODE_OPTIONS,
-  CMS_HEALTH_CHECK_PATH
-  CMS_NODE_OPTIONS,
   DEFAULT_IMAGE_TAG,
   DeploymentMode,
-  PGSSLMODE,
   TASK_SECRET_ARN_PARAMETERS,
 } from '../config';
 
@@ -39,6 +34,11 @@ export interface ApplicationStackProps extends StackProps {
   readonly vpcCidr: string;
   readonly regionalCertificateArn?: string;
   readonly cloudFrontEnabled?: boolean;
+  readonly pgSslMode: string;
+  readonly apiNodeOptions: string;
+  readonly cmsNodeOptions: string;
+  readonly apiHealthCheckPath: string;
+  readonly cmsHealthCheckPath: string;
 }
 
 export class ApplicationStack extends Stack {
@@ -323,10 +323,10 @@ export class ApplicationStack extends Stack {
       logging: ecs.LogDrivers.awsLogs({ logGroup: apiLogGroup, streamPrefix: 'api' }),
       environment: {
         NODE_ENV: nodeEnv.valueAsString,
-        NODE_OPTIONS: API_NODE_OPTIONS,
+        NODE_OPTIONS: props.apiNodeOptions,
         DELETE_ACCOUNT_URL: deleteAccountUrl.valueAsString,
         API_PORT: '3000',
-        PGSSLMODE: PGSSLMODE,
+        PGSSLMODE: props.pgSslMode,
         DATABASE_TYPE: 'postgres',
         DATABASE_SYNCHRONIZE: 'false',
         DATABASE_LOGGING: 'true',
@@ -362,8 +362,8 @@ export class ApplicationStack extends Stack {
       logging: ecs.LogDrivers.awsLogs({ logGroup: cmsLogGroup, streamPrefix: 'cms' }),
       environment: {
         NODE_ENV: nodeEnv.valueAsString,
-        NODE_OPTIONS: CMS_NODE_OPTIONS,
-        PGSSLMODE: PGSSLMODE,
+        NODE_OPTIONS: props.cmsNodeOptions,
+        PGSSLMODE: props.pgSslMode,
         DATABASE_TYPE: 'postgres',
         DATABASE_SYNCHRONIZE: 'false',
         DATABASE_LOGGING: 'false',
@@ -417,14 +417,14 @@ export class ApplicationStack extends Stack {
       port: 3000,
       protocol: elbv2.ApplicationProtocol.HTTP,
       targetType: elbv2.TargetType.IP,
-      healthCheck: { path: API_HEALTH_CHECK_PATH, interval: Duration.seconds(30) },
+      healthCheck: { path: props.apiHealthCheckPath, interval: Duration.seconds(30) },
     });
     const cmsTargetGroup = new elbv2.ApplicationTargetGroup(this, 'CmsTargetGroup', {
       vpc,
       port: 5000,
       protocol: elbv2.ApplicationProtocol.HTTP,
       targetType: elbv2.TargetType.IP,
-      healthCheck: { path: CMS_HEALTH_CHECK_PATH, interval: Duration.seconds(30) },
+      healthCheck: { path: props.cmsHealthCheckPath, interval: Duration.seconds(30) },
     });
     apiService.attachToApplicationTargetGroup(apiTargetGroup);
     cmsService.attachToApplicationTargetGroup(cmsTargetGroup);
