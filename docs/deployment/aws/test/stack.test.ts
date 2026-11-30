@@ -1,6 +1,7 @@
 import * as cdk from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
 import { ApplicationStack } from '../lib/stacks/application-stack';
+import { DatabaseBastionStack } from '../lib/stacks/database-bastion-stack';
 import { DatabaseStack } from '../lib/stacks/database-stack';
 import { NetworkStack } from '../lib/stacks/network-stack';
 import { RepositoryStack } from '../lib/stacks/repository-stack';
@@ -80,12 +81,42 @@ describe('Oky CDK stacks', () => {
       autoPauseDurationSeconds: 300,
       backupRetentionDays: 7,
     });
+
     const template = Template.fromStack(stack);
 
     template.hasResourceProperties('AWS::RDS::DBCluster', {
       Engine: 'aurora-postgresql',
       EngineVersion: '17.9',
     });
+  });
+
+  test('database bastion uses a stopped t4g.nano instance in the private subnet', () => {
+    const app = new cdk.App();
+    const stack = new DatabaseBastionStack(app, 'TestDatabaseBastion', {
+      env,
+      environmentName: 'development',
+      vpcCidr: '10.10.0.0/16',
+    });
+    const template = Template.fromStack(stack);
+
+    template.resourceCountIs('AWS::EC2::Instance', 1);
+    template.resourceCountIs('AWS::EC2::VPCEndpoint', 3);
+    template.hasResourceProperties('AWS::EC2::Instance', {
+      InstanceType: 't4g.nano',
+      BlockDeviceMappings: [{
+        DeviceName: '/dev/xvda',
+        Ebs: {
+          DeleteOnTermination: true,
+          Encrypted: true,
+          VolumeSize: 8,
+          VolumeType: 'gp3',
+        },
+      }],
+      InstanceInitiatedShutdownBehavior: 'stop',
+    });
+    const roleResources = template.findResources('AWS::IAM::Role');
+    expect(JSON.stringify(roleResources))
+      .toContain('CloudWatchAgentServerPolicy');
   });
 
   test('repository stack creates API and CMS repositories', () => {

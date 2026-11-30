@@ -15,6 +15,7 @@ import {
 } from '../lib/config';
 import { ApplicationStack } from '../lib/stacks/application-stack';
 import { CloudFrontStack } from '../lib/stacks/cloudfront-stack';
+import { DatabaseBastionStack } from '../lib/stacks/database-bastion-stack';
 import { DatabaseStack } from '../lib/stacks/database-stack';
 import { NetworkStack } from '../lib/stacks/network-stack';
 import { RepositoryStack } from '../lib/stacks/repository-stack';
@@ -76,6 +77,14 @@ if (component === 'all' || component === 'database') {
     backupRetentionDays: Number(process.env.DATABASE_BACKUP_RETENTION_DAYS
       || (deploymentMode === 'production' ? 35 : 7)),
     postgresVersion,
+  });
+}
+
+if (component === 'bastion') {
+  new DatabaseBastionStack(app, 'OkyDatabaseBastion', {
+    env,
+    environmentName,
+    vpcCidr,
   });
 }
 

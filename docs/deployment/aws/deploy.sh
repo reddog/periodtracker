@@ -177,6 +177,7 @@ case "$COMPONENT" in
   database) export CDK_COMPONENT=database; npx cdk deploy OkyDatabase "${cdk_args[@]}" ;;
   application) export CDK_COMPONENT=application; npx cdk deploy OkyApplication "${application_cdk_args[@]}" ;;
   cloudfront) export CDK_COMPONENT=cloudfront; npx cdk deploy OkyCloudFront "${cdk_args[@]}" ;;
+  bastion) export CDK_COMPONENT=bastion; npx cdk deploy OkyDatabaseBastion "${cdk_args[@]}" ;;
   all)
     export CDK_COMPONENT=network
     npx cdk deploy OkyNetwork "${cdk_args[@]}"

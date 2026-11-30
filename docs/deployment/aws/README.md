@@ -17,6 +17,7 @@ Deploy in this order:
 8. ACM certificate helper, when HTTPS is enabled
 9. `OkyApplication` again with certificate parameters, when HTTPS is enabled
 10. `OkyCloudFront`, when CloudFront is enabled
+11. `OkyDatabaseBastion`, optionally, when private database proxy access is needed
 
 The stacks communicate through SSM parameters under `/oky/*`; they do not share CloudFormation outputs.
 
@@ -88,6 +89,7 @@ The script verifies the assumed account identity before running CDK.
 ./deploy.sh --profile management-profile --deploy-account-id 123456789012 --component network
 ./deploy.sh --profile management-profile --deploy-account-id 123456789012 --component ecr
 ./deploy.sh --profile management-profile --deploy-account-id 123456789012 --component database
+./deploy.sh --profile management-profile --deploy-account-id 123456789012 --component bastion
 # Migrate existing database if required
 ./scripts/create-task-secrets.sh --profile management-profile --deploy-account-id 123456789012
 ./scripts/migrate-images.sh --profile management-profile --deploy-account-id 123456789012 \
@@ -104,6 +106,57 @@ The script verifies the assumed account identity before running CDK.
 ```
 
 Use `--component all` to deploy the complete regional stack set.
+
+## Optional database bastion
+
+Deploy the database bastion only when private database access is needed:
+
+```bash
+./deploy.sh --profile management-profile --deploy-account-id 123456789012 \
+  --component bastion
+```
+
+The `OkyDatabaseBastion` stack creates an Amazon Linux 2023 ARM64 `t4g.nano`
+instance in private subnet 0, enables Session Manager, allows outbound traffic,
+and grants it PostgreSQL access to the database security group. The instance
+does not accept inbound traffic and is stopped on first boot by EC2 user data.
+The EBS root volume is encrypted. No public IP address is assigned. The bastion stack also
+creates the `ssm`, `ssmmessages`, and `ec2messages` interface endpoints needed
+for Session Manager; these endpoints exist only while the optional bastion
+stack is deployed.
+
+Start and stop it explicitly:
+
+```bash
+BASTION_INSTANCE_ID="$(aws ssm get-parameter \
+  --name /oky/database/bastion-instance-id \
+  --query Parameter.Value --output text)"
+
+aws ec2 start-instances --instance-ids "$BASTION_INSTANCE_ID"
+aws ec2 wait instance-running --instance-ids "$BASTION_INSTANCE_ID"
+aws ec2 stop-instances --instance-ids "$BASTION_INSTANCE_ID"
+aws ec2 wait instance-stopped --instance-ids "$BASTION_INSTANCE_ID"
+```
+
+Open a Session Manager shell:
+
+```bash
+aws ssm start-session --target "$BASTION_INSTANCE_ID"
+```
+
+To forward the private database endpoint through Session Manager, leave this
+command running locally and connect the database client to `localhost:5432`:
+
+```bash
+DATABASE_HOST="$(aws ssm get-parameter \
+  --name /oky/database/endpoint \
+  --query Parameter.Value --output text)"
+
+aws ssm start-session \
+  --target "$BASTION_INSTANCE_ID" \
+  --document-name AWS-StartPortForwardingSessionToRemoteHost \
+  --parameters "{\"host\":[\"$DATABASE_HOST\"],\"portNumber\":[\"5432\"],\"localPortNumber\":[\"5432\"]}"
+```
 
 `--api-image-tag` and `--cms-image-tag` independently select the image tags
 used by the application stack. Both default to `latest`. They should match the
